@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
 import { runCli } from "./cli.ts"
 import { app, makeRepo, type Repo } from "./fixture.ts"
@@ -238,7 +239,7 @@ describe("health", () => {
       const temp = mkdtempSync(path.join(tmpdir(), "health-temp-"))
       try {
         const raise = windows ? `setImmediate(() => process.emit(${JSON.stringify(signal)})); ` : ""
-        const script = `process.env.HEALTH_PID = String(process.pid); const { baseHealth } = await import(${JSON.stringify(path.join(import.meta.dirname, "health.ts"))}); ${raise}await baseHealth(${JSON.stringify(repo.root)}, ${JSON.stringify(base)}, ${JSON.stringify(temp)}); console.log("finished")`
+        const script = `process.env.HEALTH_PID = String(process.pid); const { baseHealth } = await import(${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, "health.ts")).href)}); ${raise}await baseHealth(${JSON.stringify(repo.root)}, ${JSON.stringify(base)}, ${JSON.stringify(temp)}); console.log("finished")`
         const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" })
         expect(child.status).toBe(code)
         expect(child.stdout).not.toContain("finished")
