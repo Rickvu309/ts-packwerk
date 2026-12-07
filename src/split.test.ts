@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, globSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
 import { runCli } from "./cli.ts"
 import { makeRepo, type Repo } from "./fixture.ts"
@@ -36,6 +37,7 @@ const git = (...args: string[]) => execFileSync("git", ["-C", repo.root, ...args
 const open = (extra: Record<string, string> = {}, given: object = map) => {
   repo = makeRepo({ ...kit, ...extra, "split.json": JSON.stringify(given) })
   git("init", "-q")
+  git("config", "core.autocrlf", "false")
   git("add", ".")
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
 }
@@ -74,10 +76,10 @@ const crashLoop = async () => {
       'wrap(cp, "execFileSync", (a) => Array.isArray(a[1]) && a[1].includes("mv"))',
       "syncBuiltinESMExports()",
     ].join("\n"),
-    "cli.mjs": `const { runCli } = await import(${JSON.stringify(path.resolve("src/cli.ts"))})\nprocess.exitCode = await runCli(process.argv.slice(2), { out: () => {}, err: (text) => process.stderr.write(text + "\\n") })\n`,
+    "cli.mjs": `const { runCli } = await import(${JSON.stringify(pathToFileURL(path.resolve("src/cli.ts")).href)})\nprocess.exitCode = await runCli(process.argv.slice(2), { out: () => {}, err: (text) => process.stderr.write(text + "\\n") })\n`,
   })
   const child = (limit: number) =>
-    spawnSync("node", ["--import", path.join(runner.root, "crash.mjs"), path.join(runner.root, "cli.mjs"), "split", "--map", path.join(repo.root, "split.json"), "--root", repo.root], {
+    spawnSync("node", ["--import", pathToFileURL(path.join(runner.root, "crash.mjs")).href, path.join(runner.root, "cli.mjs"), "split", "--map", path.join(repo.root, "split.json"), "--root", repo.root], {
       encoding: "utf8",
       env: { ...process.env, CRASH_AFTER: String(limit) },
     })
