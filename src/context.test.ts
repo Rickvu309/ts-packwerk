@@ -118,7 +118,7 @@ describe("context", () => {
     kit()
     const result = await run("context", "apps/web/src/nope")
     expect(result.code).toBe(2)
-    expect(result.out).toMatch(/^no pack named apps\/web\/src\/nope; packs: apps\/web\/src, /)
+    expect(result.out).toMatch(/^no pack named apps\/web\/src\/nope; name one of these packs: apps\/web\/src, /)
   })
   it("names each nested pack with its size and command, the parent's own files, and generate for a declared door", async () => {
     kit({

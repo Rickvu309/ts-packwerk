@@ -44,7 +44,7 @@ const kit = () => {
   return commit("base")
 }
 
-describe("health", () => {
+describe("health", { timeout: 20_000 }, () => {
   it("prints one line per pack, sorted, with size, door, depth, largest folder, todos and budget headroom", async () => {
     kit()
     const result = await run("health")

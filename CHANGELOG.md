@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+Fixes from the first adoption of 0.2.0 in a large project.
+
+- An import's bundler query (`?raw`, `?url`, `?inline`, `?worker`) is not part of its path: every rule checks the file it names, so an import of a public file with a query passes `privacy`.
+- Inside git, `include` picks from the files git tracks or would track, the same list `homes` reads, so a file git ignores is never parsed or reported. Outside git, `include` still globs the folder.
+- `loadWorkspace` reads git's file list again on each load, so a second load in one process sees files added since the first.
+- The library's `findings` reports what `check` reports, `door_budget` and `size_budget` included; `check` and `findings` share one path.
+- A passing `check` prints one note with how many budgets could drop, instead of one per budget; `health` shows each pack's headroom and `check --json` still lists each budget in `notes`.
+- `size_budget` names what to do: see what grew with `health --base`, raise `max_lines` in the pack's `pack.yml` when the growth is intended, or split the pack. A missing pack, a bad `--max` and a bad `--batch` end with the fix too.
+
 ## 0.2.0
 
 0.1 checked one question: is this import allowed. 0.2 keeps the whole repository in order: every file has a home, every folder a shape, shared files are generated, and the tool does the moving, splitting and scaffolding itself. Every failure ends with the command that acts on it.

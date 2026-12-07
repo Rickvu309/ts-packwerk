@@ -1,4 +1,4 @@
-import { existsSync, globSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, globSync, lstatSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs"
 import path from "node:path"
 import { exportTarget } from "./package-exports.ts"
 import { typeGapsIn, type TypeGap } from "./public-types.ts"
@@ -6,9 +6,9 @@ import type { TableUse } from "./tables.ts"
 import { matchesGlob } from "./glob-match.ts"
 import { scanFile, scanSource, type Located, type Scan, type ScanJob } from "./scan.ts"
 import { scanHere, scanInWorkers } from "./scan-pool.ts"
-import { newResolver, type Resolved } from "./resolver.ts"
+import { newResolver, resolvedOf, withoutQuery, type Resolved } from "./resolver.ts"
 import { maxFilesProblems } from "./max-files.ts"
-import { trackedFiles } from "./tracked.ts"
+import { forgetTracked, listing as listingOf } from "./tracked.ts"
 
 import {
   configFile,
@@ -115,7 +115,12 @@ export const openSetup = (given: string, onJob: (job: ScanJob) => void = () => u
   const root = realpathSync(given)
   const problems: string[] = []
   const config = readConfig(root, problems)
-  const manifests = trackedFiles(root).filter((file) => path.posix.basename(file) === manifestFile)
+  const listing = listingOf(root)
+  const kept = listing.fromGit ? listing.files.filter((file) => !file.split("/").some(skipDirectory)) : []
+  const held = new Set(kept)
+  const hasFile = (absolute: string): boolean =>
+    listing.fromGit ? held.has(posix(path.relative(root, absolute))) : existsSync(absolute)
+  const manifests = listing.files.filter((file) => path.posix.basename(file) === manifestFile)
   const packs = manifests
     .map((manifest) => readPack(root, path.join(root, manifest), config, problems))
     .sort((left, right) => left.name.localeCompare(right.name))
@@ -155,9 +160,17 @@ export const openSetup = (given: string, onJob: (job: ScanJob) => void = () => u
   const matches = (file: string, patterns: readonly string[]) =>
     patterns.some((pattern) => matchesGlob(file, pattern))
   const unreadable: string[] = []
-  const files = globSync([...config.include], { cwd: root, withFileTypes: true, exclude: (entry) => skipDirectory(entry.name) })
-    .flatMap((entry) => {
-      const file = posix(path.relative(root, path.join(entry.parentPath, entry.name)))
+  const included: [string, Pick<Dirent, "isFile" | "isSymbolicLink">][] = listing.fromGit
+    ? kept.flatMap((file) => {
+        if (!matches(file, config.include)) return []
+        const entry = lstatSync(path.join(root, file), { throwIfNoEntry: false })
+        return entry === undefined ? [] : [[file, entry]]
+      })
+    : globSync([...config.include], { cwd: root, withFileTypes: true, exclude: (entry) => skipDirectory(entry.name) }).map(
+        (entry) => [posix(path.relative(root, path.join(entry.parentPath, entry.name))), entry],
+      )
+  const files = included
+    .flatMap(([file, entry]) => {
       if (entry.isFile()) return [file]
       if (!entry.isSymbolicLink()) return []
       const target = statSync(path.join(root, file), { throwIfNoEntry: false })
@@ -185,7 +198,7 @@ export const openSetup = (given: string, onJob: (job: ScanJob) => void = () => u
     if (manifestsByDirectory.has(directory)) return manifestsByDirectory.get(directory)
     const file = path.join(directory, "package.json")
     let found: Manifest | undefined
-    if (existsSync(file)) {
+    if (hasFile(file)) {
       const json = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>
       const keys = (field: string) => Object.keys((json[field] as Record<string, string> | undefined) ?? {})
       found = {
@@ -206,8 +219,8 @@ export const openSetup = (given: string, onJob: (job: ScanJob) => void = () => u
     if (outputs.has(directory)) return outputs.get(directory)
     const tsconfig = path.join(directory, "tsconfig.json")
     let found: { out: string; source: string } | undefined
-    if (existsSync(path.join(directory, "package.json"))) {
-      if (existsSync(tsconfig)) {
+    if (hasFile(path.join(directory, "package.json"))) {
+      if (hasFile(tsconfig)) {
         const options = (
           JSON.parse(jsonc(readFileSync(tsconfig, "utf8"))) as { compilerOptions?: Record<string, unknown> }
         ).compilerOptions
@@ -245,10 +258,10 @@ export const openSetup = (given: string, onJob: (job: ScanJob) => void = () => u
   const resolver = newResolver()
 
   const workspacePackages = new Map<string, { directory: string; manifest: Record<string, unknown> }>()
-  for (const file of globSync("**/package.json", {
-    cwd: root,
-    exclude: (entry) => skipDirectory(path.basename(entry)),
-  })) {
+  const packageFiles = listing.fromGit
+    ? kept.filter((file) => path.posix.basename(file) === "package.json")
+    : globSync("**/package.json", { cwd: root, exclude: (entry) => skipDirectory(path.basename(entry)) })
+  for (const file of packageFiles) {
     const manifest = JSON.parse(readFileSync(path.join(root, file), "utf8")) as Record<string, unknown>
     if (typeof manifest.name === "string")
       workspacePackages.set(manifest.name, { directory: path.join(root, path.dirname(file)), manifest })
@@ -271,7 +284,8 @@ export const openSetup = (given: string, onJob: (job: ScanJob) => void = () => u
     return config.tests && isTestPath(file) && rootDev.has(name) ? "dev" : "missing"
   }
 
-  const classify = (file: string, specifier: string, resolved: Resolved): Target => {
+  const classify = (file: string, written: string, resolved: Resolved): Target => {
+    const specifier = withoutQuery(written)
     if (resolved.builtin !== undefined || specifier.startsWith("node:")) return { kind: "builtin" }
     const bare = isBare(specifier)
     const local = (source: string): Target =>
@@ -290,7 +304,7 @@ export const openSetup = (given: string, onJob: (job: ScanJob) => void = () => u
   }
 
   const targetOfSync = (file: string, specifier: string): Target =>
-    classify(file, specifier, resolver.resolveFileSync(path.join(root, file), specifier))
+    classify(file, specifier, resolvedOf(resolver, path.join(root, file), specifier))
 
   const ownerOf = (file: string): string | undefined => nearestManifest(path.dirname(path.join(root, file)))?.directory
 
@@ -315,6 +329,11 @@ const referencesOf = (file: string, requests: readonly Located[], targets: reado
   }))
 
 export const loadWorkspace = async (given: string): Promise<Workspace> => {
+  forgetTracked()
+  return openWorkspace(given)
+}
+
+export const openWorkspace = async (given: string): Promise<Workspace> => {
   let scanning: Promise<Scan[]> | undefined
   const { root, problems, config, packs, files, fileSet, classify, resolver, ownerOf, job } = openSetup(given, (early) => {
     scanning = scanInWorkers(early)

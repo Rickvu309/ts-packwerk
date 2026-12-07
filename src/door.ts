@@ -4,7 +4,7 @@ import { trackedFiles } from "./tracked.ts"
 import { exportWalker, type Exported, type ExportWalker, type Unread } from "./exports.ts"
 import { everyName, everyValue, namesRead } from "./names.ts"
 import { exportTarget } from "./package-exports.ts"
-import { newResolver } from "./resolver.ts"
+import { newResolver, resolvedOf } from "./resolver.ts"
 import { unitOf } from "./report.ts"
 import { isTestPath, packOf, type Pack, type Workspace } from "./workspace.ts"
 
@@ -94,7 +94,7 @@ const loadsDoor = (root: string, doorFiles: readonly string[]) => {
   const doors = new Set(doorFiles)
   const resolver = newResolver()
   const resolves = (file: string, specifier: string): boolean => {
-    const found = resolver.resolveFileSync(path.join(root, file), specifier).path
+    const found = resolvedOf(resolver, path.join(root, file), specifier).path
     return found !== undefined && doors.has(path.relative(root, found).split(path.sep).join("/"))
   }
   return (file: string, text: string): boolean => {

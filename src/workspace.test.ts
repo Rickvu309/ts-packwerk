@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -5,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { app, makeRepo, type Repo } from "./fixture.ts"
 import { tableUsesIn } from "./tables.ts"
 import { findings } from "./rules.ts"
-import { loadWorkspace, packOf } from "./workspace.ts"
+import { loadWorkspace, packOf, type Workspace } from "./workspace.ts"
 
 let repo: Repo
 afterEach(() => repo.remove())
@@ -211,5 +212,59 @@ describe("a repository reached through a symlink", () => {
       file: "apps/web/src/kit/index.ts",
     })
     rmSync(path.dirname(linked), { recursive: true, force: true })
+  })
+})
+
+describe("a large project's first adoption", () => {
+  const gitIn = (...args: string[]) =>
+    execFileSync("git", ["-C", repo.root, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe" })
+  const rulesOf = (workspace: Workspace) => findings(workspace).map((item) => `${item.rule} ${item.file} -> ${item.target}`)
+
+  it("checks the file a bundler query names, not the query", async () => {
+    const workspace = await open({
+      "apps/web/src/editor/editor.ts":
+        'import text from "../kit/index.ts?raw"\nimport logo from "../kit/logo.svg?url"\nimport Work from "../kit/theme.ts?worker&inline"\nimport hidden from "../kit/hidden.ts?inline"\nexport const Editor = [text, logo, Work, hidden]\n',
+      "apps/web/src/kit/pack.yml": "layer: platform\npublic: [index.ts, theme.ts, logo.svg]\n",
+      "apps/web/src/kit/logo.svg": "<svg/>\n",
+      "apps/web/src/kit/hidden.ts": "export const hidden = 1\n",
+    })
+    expect(workspace.problems).toEqual([])
+    expect(reference(workspace, "apps/web/src/editor/editor.ts", "../kit/index.ts?raw")?.target).toEqual({
+      kind: "file",
+      file: "apps/web/src/kit/index.ts",
+    })
+    expect(rulesOf(workspace).filter((item) => item.includes("editor/editor.ts"))).toEqual([
+      "privacy apps/web/src/editor/editor.ts -> apps/web/src/kit/hidden.ts",
+    ])
+  })
+
+  it("parses only the files git tracks or would track, and every file outside git", async () => {
+    const leak = 'import { button } from "../kit/hidden.js"\nexport const leak = button\n'
+    const extra = {
+      ".gitignore": "apps/web/src/editor/cache/\n",
+      "apps/web/src/editor/cache/leak.ts": leak,
+      "apps/web/src/editor/fresh.ts": leak,
+      "apps/web/src/kit/hidden.ts": "export const button = 1\n",
+    }
+    const outside = await open(extra)
+    expect(outside.files).toContain("apps/web/src/editor/cache/leak.ts")
+    repo.remove()
+    repo = makeRepo({ ...app, ...extra })
+    repo.link("apps/web/node_modules/@acme/core", "packages/core")
+    gitIn("init", "-q")
+    const inside = await loadWorkspace(repo.root)
+    expect(inside.files).not.toContain("apps/web/src/editor/cache/leak.ts")
+    expect(inside.files).toContain("apps/web/src/editor/fresh.ts")
+    expect(rulesOf(inside).filter((item) => item.includes("leak.ts"))).toEqual([])
+  })
+
+  it("reads git's file list again on each load", async () => {
+    await open()
+    gitIn("init", "-q")
+    gitIn("add", "-A")
+    expect((await loadWorkspace(repo.root)).packs.map((pack) => pack.name)).not.toContain("packages/core/src")
+    repo.write("packages/core/src/pack.yml", "dependencies: []\n")
+    gitIn("add", "-A")
+    expect((await loadWorkspace(repo.root)).packs.map((pack) => pack.name)).toContain("packages/core/src")
   })
 })

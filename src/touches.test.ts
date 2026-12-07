@@ -111,6 +111,6 @@ describe("touches", () => {
     open()
     const result = await run("touches", "apps/web/src/main.ts", "--max", "one")
     expect(result.code).toBe(2)
-    expect(result.out).toBe("--max takes a whole number, not one")
+    expect(result.out).toBe("--max takes a whole number, not one; as in ts-packwerk touches --max 1")
   })
 })

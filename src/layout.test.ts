@@ -172,8 +172,12 @@ describe("folder_size rule", () => {
     expect(result.out).not.toContain("packages/theme/src:0:0")
     expect(result.out).toContain("loose  folder_size  loose holds 3 files, over its max_files of 2")
     expect(result.out).toContain("packages/taste/src/blocks/chart/bar holds 3 files, over its max_files of 2")
-    expect(result.out).toContain("note  packages/theme/src holds 5 files under its max_files of 10; lower it to 5")
-    expect(result.out).toContain("note  packages/theme holds 1 file under its max_files of 5; lower it to 1")
+    expect(result.out).toContain("note  2 budgets have room to drop; to see each one's headroom, run ts-packwerk health")
+    const json = JSON.parse((await run("check", "--json")).out) as { notes: string[] }
+    expect(json.notes).toEqual([
+      "packages/theme holds 1 file under its max_files of 5; lower it to 1",
+      "packages/theme/src holds 5 files under its max_files of 10; lower it to 5",
+    ])
   })
 
   it("refuses a max_files that is not a whole number or a map of them", async () => {

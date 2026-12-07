@@ -11,7 +11,9 @@ export const newResolver = (): ResolverFactory =>
     builtinModules: true,
   })
 
+export const withoutQuery = (specifier: string): string => specifier.replace(/\?.*$/s, "")
+
 export const resolvedOf = (resolver: ResolverFactory, absolute: string, specifier: string): Resolved => {
-  const found = resolver.resolveFileSync(absolute, specifier)
+  const found = resolver.resolveFileSync(absolute, withoutQuery(specifier))
   return { path: found.path, error: found.error, builtin: found.builtin }
 }
