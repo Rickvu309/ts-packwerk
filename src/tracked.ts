@@ -3,8 +3,6 @@ import path from "node:path"
 import { git, GitError } from "./git.ts"
 import { posix, skipDirectory } from "./manifests.ts"
 
-const known = new Map<string, readonly string[]>()
-
 const succeeds = (root: string, args: readonly string[]): boolean => {
   try {
     git(root, args)
@@ -41,12 +39,17 @@ const fromDisk = (root: string, folder = root): string[] =>
     return entry.isFile() || entry.isSymbolicLink() ? [posix(path.relative(root, full))] : []
   })
 
-export const trackedFiles = (root: string): readonly string[] => {
-  const found = known.get(root)
-  if (found !== undefined) return found
-  const files = [...new Set((inGit(root) && !ignored(root) ? fromGit(root) : fromDisk(root)).map(posix))].sort()
-  known.set(root, files)
-  return files
+type Listing = { readonly files: readonly string[]; readonly fromGit: boolean }
+
+const known = new Map<string, Listing>()
+
+export const readListing = (root: string): Listing => {
+  const fromGitHere = inGit(root) && !ignored(root)
+  const listing = { files: [...new Set((fromGitHere ? fromGit(root) : fromDisk(root)).map(posix))].sort(), fromGit: fromGitHere }
+  known.set(root, listing)
+  return listing
 }
+
+export const trackedFiles = (root: string): readonly string[] => (known.get(root) ?? readListing(root)).files
 
 export const forgetTracked = (): void => known.clear()

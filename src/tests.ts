@@ -3,6 +3,7 @@ import path from "node:path"
 import { git, GitError, renamesSince } from "./git.ts"
 import { configFile, posix, type Config } from "./manifests.ts"
 import { unitOf } from "./report.ts"
+import { withoutQuery } from "./resolver.ts"
 import { trackedFiles } from "./tracked.ts"
 import { fileWorkspace, type Reference, type Workspace } from "./workspace.ts"
 
@@ -163,9 +164,9 @@ export const selectTests = (
       (reference) =>
         isRelative(reference.specifier) &&
         (!reference.typeOnly || options.types) &&
-        wouldResolveTo(path.posix.normalize(path.posix.join(path.posix.dirname(reference.file), reference.specifier)), file),
+        wouldResolveTo(path.posix.normalize(path.posix.join(path.posix.dirname(reference.file), withoutQuery(reference.specifier))), file),
     )
-    const alias = unresolved.find((reference) => !isRelative(reference.specifier) && mayName(reference.specifier, file))
+    const alias = unresolved.find((reference) => !isRelative(reference.specifier) && mayName(withoutQuery(reference.specifier), file))
     if (alias !== undefined) unknown(file, { maybeImportedBy: alias.file })
     else if (readers.length > 0) stillImported.push(file)
     else if (code.test(file) || matches(file, settings.testFiles)) deleted.push(file)
@@ -296,7 +297,7 @@ export const testsCommand = (workspace: Workspace, changed: readonly string[], o
   }
   const batch = options.batch === undefined ? undefined : Number(options.batch)
   if (batch !== undefined && !(Number.isInteger(batch) && batch > 0)) {
-    io.err(`--batch takes a whole number above 0, not ${options.batch ?? ""}`)
+    io.err(`--batch takes a whole number above 0, not ${options.batch ?? ""}; as in ts-packwerk tests --run "<test command>" --batch 20`)
     return 2
   }
   if (batch !== undefined && options.run === undefined) {

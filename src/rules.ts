@@ -513,6 +513,11 @@ export const budgetHelp: Record<Budget, (pack: string) => string> = {
     `split it into nested packs: find the split with ts-packwerk graph ${pack}, then cost it with ts-packwerk plan --map <split map>, where <split map> is a map (the JSON file plan and move take: packs bottom first, then files and folders to move)`,
 }
 
+const overHelp = (measure: Measure): string =>
+  measure.budget === "maxLines"
+    ? `to see what grew, run ts-packwerk health --base origin/main; if the growth is intended, raise ${budgetKeys.maxLines} to ${String(measure.count)} in ${measure.pack === "." ? manifestFile : `${measure.pack}/${manifestFile}`}; otherwise ${budgetHelp.maxLines(measure.pack)}`
+    : budgetHelp[measure.budget](measure.pack)
+
 const budgetWhat: Record<Budget, string> = { maxPublicNames: "public names", maxLines: "non-test lines" }
 
 const budgetRule: Record<Budget, RuleName> = { maxPublicNames: "door_budget", maxLines: "size_budget" }
@@ -528,7 +533,7 @@ const budgetFinding = (pack: string, budget: Budget, target: string, message: st
   message,
 })
 
-export const budgetFindings = (found: readonly Measure[]): Finding[] => {
+const budgetFindings = (found: readonly Measure[]): Finding[] => {
   const over = found.flatMap((measure) =>
     measure.limit !== undefined && measure.count > measure.limit
       ? [
@@ -536,7 +541,7 @@ export const budgetFindings = (found: readonly Measure[]): Finding[] => {
             measure.pack,
             measure.budget,
             budgetKeys[measure.budget],
-            `${measure.pack} has ${String(measure.count)} ${budgetWhat[measure.budget]}, over its ${budgetKeys[measure.budget]} of ${String(measure.limit)}; ${budgetHelp[measure.budget](measure.pack)}`,
+            `${measure.pack} has ${String(measure.count)} ${budgetWhat[measure.budget]}, over its ${budgetKeys[measure.budget]} of ${String(measure.limit)}; ${overHelp(measure)}`,
           ),
         ]
       : [],
@@ -569,7 +574,7 @@ const order = (left: Finding, right: Finding): number =>
   left.column - right.column ||
   left.rule.localeCompare(right.rule)
 
-export const findings = (workspace: Workspace): Finding[] =>
+export const findings = (workspace: Workspace, measured: readonly Measure[] = measures(workspace)): Finding[] =>
   [
     ...cycleFindings(workspace),
     ...packFindings(workspace),
@@ -584,4 +589,5 @@ export const findings = (workspace: Workspace): Finding[] =>
     ...folderFindings(workspace),
     ...generatedFindings(workspace),
     ...accessFindings(workspace),
+    ...budgetFindings(measured),
   ].sort(order)

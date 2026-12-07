@@ -14,7 +14,6 @@ import { forgetTexts, move, readMoveMap } from "./move.ts"
 import { split } from "./split.ts"
 import { affected, docs, loopMembers, sarif, starterConfig } from "./report.ts"
 import {
-  budgetFindings,
   budgetNotes,
   findings,
   measures,
@@ -85,7 +84,7 @@ const closedBy = (loop: Loop, verdict: Verdict): string => {
 
 const packNamed = (workspace: Workspace, name: string, io: Io): Pack | undefined => {
   const pack = workspace.packs.find((item) => item.name === name.replace(/\/$/, ""))
-  if (pack === undefined) io.err(`no pack named ${name}; packs: ${workspace.packs.map((item) => item.name).join(", ")}`)
+  if (pack === undefined) io.err(`no pack named ${name}; name one of these packs: ${workspace.packs.map((item) => item.name).join(", ")}`)
   return pack
 }
 
@@ -417,7 +416,7 @@ const runCommand = async (argv: readonly string[], io: Io): Promise<number> => {
   if (command === "touches") {
     const limit = max === undefined ? undefined : Number(max)
     if (limit !== undefined && !(Number.isInteger(limit) && limit >= 0)) {
-      io.err(`--max takes a whole number, not ${max ?? ""}`)
+      io.err(`--max takes a whole number, not ${max ?? ""}; as in ts-packwerk touches --max 1`)
       return 2
     }
     const report = touches(workspace, rest.length > 0 ? rest : changedSince(root, base))
@@ -455,7 +454,7 @@ const runCommand = async (argv: readonly string[], io: Io): Promise<number> => {
     }
   }
   const measured = measures(workspace)
-  const found = [...findings(workspace), ...budgetFindings(measured), ...(before === undefined ? [] : sinceBase(workspace.packs, workspace.config, before))]
+  const found = [...findings(workspace, measured), ...(before === undefined ? [] : sinceBase(workspace.packs, workspace.config, before))]
   const todos = new Map(readTodos(root, workspace.packs))
   if (workspace.config.homes) {
     const homes = readHomes(root)
@@ -490,7 +489,8 @@ const runCommand = async (argv: readonly string[], io: Io): Promise<number> => {
     )
   } else {
     for (const finding of verdict.fresh) io.out(line(finding))
-    for (const note of notes) io.out(`note  ${note}`)
+    if (notes.length > 0)
+      io.out(`note  ${notes.length === 1 ? "1 budget has" : `${String(notes.length)} budgets have`} room to drop; to see each one's headroom, run ts-packwerk health`)
     for (const entry of verdict.stale) {
       if (entry.rule === "home") {
         io.out(staleHome(workspace, entry.file))

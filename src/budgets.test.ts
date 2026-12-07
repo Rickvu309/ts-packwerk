@@ -4,6 +4,8 @@ import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { runCli } from "./cli.ts"
 import { app, makeRepo, type Repo } from "./fixture.ts"
+import { findings, type Finding } from "./rules.ts"
+import { loadWorkspace } from "./workspace.ts"
 
 let repo: Repo
 afterEach(() => repo.remove())
@@ -70,13 +72,23 @@ describe("door budget", () => {
     )
   })
 
-  it("says when the budget can drop, without failing", async () => {
-    kitWith("max_public_names: 5\n")
+  it("says in one line that budgets can drop, without failing, and lists each in --json", async () => {
+    kitWith("max_public_names: 5\nmax_lines: 9\n")
     const result = await run("check")
     expect(result.code).toBe(0)
-    expect(result.out).toContain(
-      "note  apps/web/src/kit has 2 public names under its max_public_names of 5; lower it to 2",
-    )
+    expect(result.out.split("\n").filter((line) => line.startsWith("note"))).toEqual([
+      "note  2 budgets have room to drop; to see each one's headroom, run ts-packwerk health",
+    ])
+    const json = JSON.parse((await run("check", "--json")).out) as { notes: string[] }
+    expect(json.notes).toEqual([
+      "apps/web/src/kit has 2 public names under its max_public_names of 5; lower it to 2",
+      "apps/web/src/kit has 5 non-test lines under its max_lines of 9; lower it to 5",
+    ])
+  })
+
+  it("prints no note when every budget is at its count", async () => {
+    kitWith("max_public_names: 2\n")
+    expect((await run("check")).out).not.toContain("note")
   })
 })
 
@@ -88,7 +100,7 @@ describe("size budget", () => {
     const over = await run("check")
     expect(over.code).toBe(1)
     expect(over.out).toContain(
-      "apps/web/src/kit/pack.yml:1:1  size_budget  apps/web/src/kit has 6 non-test lines, over its max_lines of 5; split it into nested packs: find the split with ts-packwerk graph apps/web/src/kit, then cost it with ts-packwerk plan --map <split map>, where <split map> is a map (the JSON file plan and move take: packs bottom first, then files and folders to move)",
+      "apps/web/src/kit/pack.yml:1:1  size_budget  apps/web/src/kit has 6 non-test lines, over its max_lines of 5; to see what grew, run ts-packwerk health --base origin/main; if the growth is intended, raise max_lines to 6 in apps/web/src/kit/pack.yml; otherwise split it into nested packs: find the split with ts-packwerk graph apps/web/src/kit, then cost it with ts-packwerk plan --map <split map>, where <split map> is a map (the JSON file plan and move take: packs bottom first, then files and folders to move)",
     )
   })
 
@@ -98,6 +110,17 @@ describe("size budget", () => {
     expect(recorded.code).toBe(1)
     expect(recorded.out).toContain("size_budget")
     expect((await run("check")).code).toBe(1)
+  })
+})
+
+describe("findings", () => {
+  it("reports what check reports, budgets and homeless files included", async () => {
+    kitWith("max_lines: 4\nmax_public_names: 1\n")
+    repo.write("packwerk.yml", `${app["packwerk.yml"]}homes: true\n`)
+    const printed = JSON.parse((await run("check", "--json")).out) as { fresh: Finding[] }
+    const found = findings(await loadWorkspace(repo.root))
+    expect(found.map((item) => item.rule)).toEqual(expect.arrayContaining(["size_budget", "door_budget", "home"]))
+    expect(found).toEqual(printed.fresh)
   })
 })
 

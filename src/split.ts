@@ -11,7 +11,7 @@ import { applyMove, leftBehindText, planMove, type LeftBehind, type MoveMap } fr
 import { everyName, everyValue, namesRead } from "./names.ts"
 import { destinationOf, mapProblems, nearestListed, type PackMap } from "./plan.ts"
 import { lineStarts } from "./positions.ts"
-import { budgetFindings, findings, measures, type Finding } from "./rules.ts"
+import { findings, type Finding } from "./rules.ts"
 import { judge, readTodos } from "./todo.ts"
 import { forgetTracked, trackedFiles } from "./tracked.ts"
 import { typeImportsIn } from "./type-imports.ts"
@@ -608,10 +608,9 @@ const stepText = (report: StepReport, dryRun: boolean): string[] => {
 }
 
 const freshFindings = async (root: string): Promise<readonly Finding[] | string> => {
-  forgetTracked()
   const workspace = await loadWorkspace(root)
   if (workspace.problems.length > 0) return workspace.problems[0] ?? ""
-  const found = [...findings(workspace), ...budgetFindings(measures(workspace))]
+  const found = findings(workspace)
   const todos = new Map(readTodos(root, workspace.packs))
   if (workspace.config.homes) {
     const homes = readHomes(root)
