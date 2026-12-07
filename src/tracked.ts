@@ -43,13 +43,15 @@ type Listing = { readonly files: readonly string[]; readonly fromGit: boolean }
 
 const known = new Map<string, Listing>()
 
-export const readListing = (root: string): Listing => {
+const readListing = (root: string): Listing => {
   const fromGitHere = inGit(root) && !ignored(root)
   const listing = { files: [...new Set((fromGitHere ? fromGit(root) : fromDisk(root)).map(posix))].sort(), fromGit: fromGitHere }
   known.set(root, listing)
   return listing
 }
 
-export const trackedFiles = (root: string): readonly string[] => (known.get(root) ?? readListing(root)).files
+export const listing = (root: string): Listing => known.get(root) ?? readListing(root)
+
+export const trackedFiles = (root: string): readonly string[] => listing(root).files
 
 export const forgetTracked = (): void => known.clear()

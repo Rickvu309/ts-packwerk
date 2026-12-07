@@ -32,7 +32,7 @@ import { whereArgument } from "./where-arg.ts"
 import { ConfigError, judge, readTodos, writeTodos, type Verdict } from "./todo.ts"
 import { givenFiles, testsCommand } from "./tests.ts"
 import { touches, touchesText } from "./touches.ts"
-import { configFile, loadWorkspace, openSetup, packOf, type Pack, type Workspace } from "./workspace.ts"
+import { configFile, openWorkspace, openSetup, packOf, type Pack, type Workspace } from "./workspace.ts"
 
 type Io = { readonly out: (line: string) => void; readonly err: (line: string) => void }
 
@@ -329,7 +329,7 @@ const runCommand = async (argv: readonly string[], io: Io): Promise<number> => {
     return flags.has("--fail-on-worse") && gotWorse(changes) ? 1 : 0
   }
   const started = performance.now()
-  const workspace = await loadWorkspace(root)
+  const workspace = await openWorkspace(root)
   if (workspace.problems.length > 0) {
     for (const problem of workspace.problems) io.err(`config  ${problem}`)
     return 2

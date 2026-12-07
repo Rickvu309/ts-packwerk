@@ -15,7 +15,7 @@ import { findings, type Finding } from "./rules.ts"
 import { judge, readTodos } from "./todo.ts"
 import { forgetTracked, trackedFiles } from "./tracked.ts"
 import { typeImportsIn } from "./type-imports.ts"
-import { loadWorkspace, packageRootOf, packOf, type Pack, type Reference, type Workspace } from "./workspace.ts"
+import { openWorkspace, packageRootOf, packOf, type Pack, type Reference, type Workspace } from "./workspace.ts"
 
 type Io = { readonly out: (line: string) => void; readonly err: (line: string) => void }
 
@@ -608,7 +608,8 @@ const stepText = (report: StepReport, dryRun: boolean): string[] => {
 }
 
 const freshFindings = async (root: string): Promise<readonly Finding[] | string> => {
-  const workspace = await loadWorkspace(root)
+  forgetTracked()
+  const workspace = await openWorkspace(root)
   if (workspace.problems.length > 0) return workspace.problems[0] ?? ""
   const found = findings(workspace)
   const todos = new Map(readTodos(root, workspace.packs))
@@ -707,7 +708,7 @@ const runStep = async (context: Context, step: number, options: Options): Promis
   const kept = keptIn(early, pack)
   applyMove(movePlan)
   forgetTracked()
-  const workspace = await loadWorkspace(root)
+  const workspace = await openWorkspace(root)
   const future = futureOf(workspace, map)
   const walker = exportWalker(workspace)
   const analysis = analyse(workspace, future, walker, pack, options.mapFile)
@@ -743,7 +744,7 @@ const runStep = async (context: Context, step: number, options: Options): Promis
     if (parentPlan.changes.length > 0) write(manifestOf(analysis.parent.name), parentPlan.text)
     if (analysis.parent.doors.length > 0) {
       forgetTracked()
-      const after = await loadWorkspace(root)
+      const after = await openWorkspace(root)
       const parent = after.packs.find((item) => item.name === analysis.parent?.name)
       if (parent !== undefined) {
         const again = planGenerated(styled(after, style), [parent])
@@ -778,7 +779,7 @@ const unique = (items: readonly LeftBehind[]): LeftBehind[] => [
 
 export const split = async (root: string, map: PackMap, options: Options, io: Io): Promise<number> => {
   forgetTracked()
-  const workspace = await loadWorkspace(root)
+  const workspace = await openWorkspace(root)
   if (workspace.problems.length > 0) {
     for (const problem of workspace.problems) io.err(`config  ${problem}`)
     return 2

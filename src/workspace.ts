@@ -8,7 +8,7 @@ import { scanFile, scanSource, type Located, type Scan, type ScanJob } from "./s
 import { scanHere, scanInWorkers } from "./scan-pool.ts"
 import { newResolver, resolvedOf, withoutQuery, type Resolved } from "./resolver.ts"
 import { maxFilesProblems } from "./max-files.ts"
-import { readListing } from "./tracked.ts"
+import { forgetTracked, listing as listingOf } from "./tracked.ts"
 
 import {
   configFile,
@@ -115,7 +115,7 @@ export const openSetup = (given: string, onJob: (job: ScanJob) => void = () => u
   const root = realpathSync(given)
   const problems: string[] = []
   const config = readConfig(root, problems)
-  const listing = readListing(root)
+  const listing = listingOf(root)
   const kept = listing.fromGit ? listing.files.filter((file) => !file.split("/").some(skipDirectory)) : []
   const held = new Set(kept)
   const hasFile = (absolute: string): boolean =>
@@ -329,6 +329,11 @@ const referencesOf = (file: string, requests: readonly Located[], targets: reado
   }))
 
 export const loadWorkspace = async (given: string): Promise<Workspace> => {
+  forgetTracked()
+  return openWorkspace(given)
+}
+
+export const openWorkspace = async (given: string): Promise<Workspace> => {
   let scanning: Promise<Scan[]> | undefined
   const { root, problems, config, packs, files, fileSet, classify, resolver, ownerOf, job } = openSetup(given, (early) => {
     scanning = scanInWorkers(early)

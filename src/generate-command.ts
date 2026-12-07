@@ -2,7 +2,7 @@ import { existsSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { adopt } from "./adopt.ts"
 import { holdsCode, planGenerated, writeGenerated } from "./generate.ts"
-import { loadWorkspace, packOf, type Pack, type Workspace } from "./workspace.ts"
+import { openWorkspace, packOf, type Pack, type Workspace } from "./workspace.ts"
 
 type Io = { readonly out: (line: string) => void; readonly err: (line: string) => void }
 
@@ -34,7 +34,7 @@ const inRoot = (root: string, given: string): string => {
 }
 
 const rewriteDoor = async (root: string, file: string): Promise<void> => {
-  const workspace = await loadWorkspace(root)
+  const workspace = await openWorkspace(root)
   const pack = packOf(workspace.packs, file)
   if (pack === undefined || workspace.problems.length > 0) return
   const { planned, problems } = planGenerated(workspace, [pack])
