@@ -226,16 +226,19 @@ describe("health", () => {
     expect(result.out).toMatch(/apps\/web\/src\/big \(from apps\/web\/src\/kit\)  worse: lines 6 -> 11; better: files 6 -> 3/)
   })
 
+  const windows = process.platform === "win32"
   for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
-    it(`removes the temporary checkout and exits ${String(code)} on ${signal}`, () => {
+    const sent = windows ? "raised inside the process, as Windows sends no signal to a child" : "sent during the checkout"
+    it(`removes the temporary checkout and exits ${String(code)} on ${signal} ${sent}`, () => {
       const base = kit()
       const hooks = path.join(repo.root, ".hooks")
       repo.write(".hooks/post-checkout", `#!/bin/sh\nkill -${signal.slice(3)} "$HEALTH_PID"\n`)
       chmodSync(path.join(hooks, "post-checkout"), 0o755)
-      git("config", "core.hooksPath", hooks)
+      if (!windows) git("config", "core.hooksPath", hooks)
       const temp = mkdtempSync(path.join(tmpdir(), "health-temp-"))
       try {
-        const script = `process.env.HEALTH_PID = String(process.pid); const { baseHealth } = await import(${JSON.stringify(path.join(import.meta.dirname, "health.ts"))}); await baseHealth(${JSON.stringify(repo.root)}, ${JSON.stringify(base)}, ${JSON.stringify(temp)}); console.log("finished")`
+        const raise = windows ? `setImmediate(() => process.emit(${JSON.stringify(signal)})); ` : ""
+        const script = `process.env.HEALTH_PID = String(process.pid); const { baseHealth } = await import(${JSON.stringify(path.join(import.meta.dirname, "health.ts"))}); ${raise}await baseHealth(${JSON.stringify(repo.root)}, ${JSON.stringify(base)}, ${JSON.stringify(temp)}); console.log("finished")`
         const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" })
         expect(child.status).toBe(code)
         expect(child.stdout).not.toContain("finished")

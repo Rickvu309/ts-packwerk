@@ -36,6 +36,7 @@ const git = (...args: string[]) => execFileSync("git", ["-C", repo.root, ...args
 const open = (extra: Record<string, string> = {}, given: object = map) => {
   repo = makeRepo({ ...kit, ...extra, "split.json": JSON.stringify(given) })
   git("init", "-q")
+  git("config", "core.autocrlf", "false")
   git("add", ".")
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
 }

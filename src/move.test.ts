@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { chmodSync, existsSync, globSync, readFileSync, statSync } from "node:fs"
+import { chmodSync, existsSync, globSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { runCli } from "./cli.ts"
@@ -372,28 +372,47 @@ describe("move", () => {
     ])
   })
 
-  it("stops with one line when a move fails partway, and a rerun finishes the job", async () => {
-    const map = {
-      files: {
-        "apps/web/src/editor/lazy.ts": "apps/web/src/look/lazy.ts",
-        "apps/web/src/kit/theme.ts": "apps/web/src/look/theme.ts",
-      },
-    }
-    open()
-    await run("move", "--map", writeMap(map))
-    const clean = tree()
-    repo.remove()
-    open()
-    const kit = path.join(repo.root, "apps/web/src/kit")
-    chmodSync(kit, 0o555)
-    const stopped = await run("move", "--map", writeMap(map))
-    chmodSync(kit, 0o755)
-    expect(stopped.code).toBe(2)
-    expect(stopped.out.split("\n")).toHaveLength(1)
-    expect(stopped.out).toContain("run the same command again to finish")
-    expect((await run("move", "--map", writeMap(map))).code).toBe(0)
-    expect(tree()).toEqual(clean)
-  })
+  const stops = [
+    {
+      how: "git holds its index",
+      block: () => writeFileSync(path.join(repo.root, ".git/index.lock"), ""),
+      free: () => rmSync(path.join(repo.root, ".git/index.lock")),
+    },
+    ...(process.platform === "win32"
+      ? []
+      : [
+          {
+            how: "a folder is read-only, which Windows folders cannot be",
+            block: () => chmodSync(path.join(repo.root, "apps/web/src/kit"), 0o555),
+            free: () => chmodSync(path.join(repo.root, "apps/web/src/kit"), 0o755),
+          },
+        ]),
+  ]
+  for (const { how, block, free } of stops) {
+    it(`stops with one line when a move fails partway because ${how}, and a rerun finishes the job`, async () => {
+      const map = {
+        files: {
+          "apps/web/src/editor/lazy.ts": "apps/web/src/look/lazy.ts",
+          "apps/web/src/kit/theme.ts": "apps/web/src/look/theme.ts",
+        },
+      }
+      open()
+      await run("move", "--map", writeMap(map))
+      const clean = tree()
+      repo.remove()
+      open()
+      const before = tree()
+      block()
+      const stopped = await run("move", "--map", writeMap(map))
+      free()
+      expect(stopped.code).toBe(2)
+      expect(stopped.out.split("\n")).toHaveLength(1)
+      expect(stopped.out).toContain("run the same command again to finish")
+      expect(tree()).not.toEqual({ ...before, "move.json": JSON.stringify(map) })
+      expect((await run("move", "--map", writeMap(map))).code).toBe(0)
+      expect(tree()).toEqual(clean)
+    })
+  }
 
   it("refuses a map whose paths are both missing or both present", async () => {
     open()

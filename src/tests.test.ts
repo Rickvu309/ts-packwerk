@@ -299,5 +299,5 @@ describe("tests", () => {
     const result = await json("tests", "packages/p0/src/f0.ts")
     expect(performance.now() - started).toBeLessThan(5000)
     expect(result.tests).toHaveLength(34)
-  })
+  }, 60_000)
 })
