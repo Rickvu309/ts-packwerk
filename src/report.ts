@@ -55,6 +55,9 @@ const nodeId = (name: string): string => `p_${name.replace(/[^A-Za-z0-9]/g, "_")
 
 const cell = (items: readonly string[]): string => (items.length === 0 ? "none" : items.join(", "))
 
+const visibleCell = (pack: Pack): string =>
+  [pack.visibleTo?.join(", ") ?? "every pack", ...(pack.enforceFolderPrivacy ? ["folder private"] : [])].join("; ")
+
 export const docs = (workspace: Workspace): string => {
   const lines = [
     "# Packs",
@@ -83,13 +86,13 @@ export const docs = (workspace: Workspace): string => {
       if (names.has(dependency)) lines.push(`  ${nodeId(pack.name)} --> ${nodeId(dependency)}`)
     }
   }
-  lines.push("```", "", "| Pack | Layer | Public | Dependencies | Tables |", "| --- | --- | --- | --- | --- |")
+  lines.push("```", "", "| Pack | Layer | Public | Dependencies | Tables | Visible to |", "| --- | --- | --- | --- | --- | --- |")
   for (const pack of workspace.packs) {
     const faces = [...pack.interfaces].map(([face, paths]) =>
       face === "default" ? cell(paths.map((file) => file.slice(pack.name.length + 1))) : `${face}: ${cell(paths)}`,
     )
     lines.push(
-      `| \`${pack.name}\` | ${pack.layer ?? "none"} | ${faces.join("; ") || "none"} | ${cell(pack.dependencies)} | ${cell(pack.ownsTables)} |`,
+      `| \`${pack.name}\` | ${pack.layer ?? "none"} | ${faces.join("; ") || "none"} | ${cell(pack.dependencies)} | ${cell(pack.ownsTables)} | ${visibleCell(pack)} |`,
     )
   }
   return `${lines.join("\n")}\n`
@@ -116,7 +119,7 @@ export const sarif = (findings: readonly Finding[]): string =>
               {
                 physicalLocation: {
                   artifactLocation: { uri: finding.file },
-                  region: { startLine: finding.line, startColumn: finding.column },
+                  ...(finding.line === 0 ? {} : { region: { startLine: finding.line, startColumn: finding.column } }),
                 },
               },
             ],

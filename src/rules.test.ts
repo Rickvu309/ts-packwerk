@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest"
+import { makeRepo } from "./fixture.ts"
+import { runCli } from "./cli.ts"
+import { loadWorkspace } from "./workspace.ts"
 import { dependencyCycles, findings, referenceLoops } from "./rules.ts"
 import type { Pack, Reference, Workspace } from "./workspace.ts"
 
@@ -10,11 +13,21 @@ const pack = (name: string, extra: Partial<Pack> = {}): Pack => ({
   enforceLayers: true,
   dependencies: [],
   publicPaths: [`${name}/index.ts`],
+  publicDeclared: true,
   interfaces: new Map([["default", [`${name}/index.ts`]]]),
   interfaceDependencies: new Map(),
   declaredInterfaces: new Map(),
   enforcePublicTypes: false,
   ownsTables: [],
+  maxPublicNames: undefined,
+  maxLines: undefined,
+  units: [],
+  layout: undefined,
+  maxFiles: undefined,
+  doors: [],
+  lists: [],
+  visibleTo: undefined,
+  enforceFolderPrivacy: false,
   metadata: {},
   ...extra,
 })
@@ -26,6 +39,7 @@ const uses = (file: string, target: string, specifier = "./x.js"): Reference => 
   specifier,
   typeOnly: false,
   reexport: false,
+  names: [],
   target: { kind: "file", file: target },
 })
 
@@ -36,8 +50,13 @@ const workspace = (packs: Pack[], references: Reference[], packageRoots = ["app"
     exclude: [],
     layers: ["app", "legacy", "feature", "platform"],
     tableExempt: [],
+    importExtension: "js",
+    testFiles: [],
+    testInputs: [],
     tests: false,
     testExempt: [],
+    homes: false,
+    maxFiles: undefined,
   },
   packs,
   files: [],
@@ -85,7 +104,7 @@ describe("findings", () => {
     )
     expect(rules(space)).toEqual([
       "layer app/doom/a.ts -> app/old/index.ts",
-      "cycle app/doom/pack.yml -> app/doom -> app/old",
+      "cycle app/doom/pack.yml -> app/doom -> app/old -> app/doom",
     ])
   })
 
@@ -187,22 +206,22 @@ describe("the testing interface", () => {
   it("flags a product file for importing test support it has not declared", () => {
     const space = workspace([importer(), support()], [uses("app/editor/editor.ts", "app/kit/testing/fixtures.ts")])
     expect(messages(space)).toEqual([
-      "testing: app/kit/testing/fixtures.ts is test support in app/kit; import it only from a test or a testing/ file",
-      "testing: app/editor uses app/kit's testing interface (app/kit/testing/fixtures.ts) without declaring it; add app/kit#testing to app/editor/pack.yml dependencies",
+      "testing: app/kit/testing/fixtures.ts is test support in app/kit; import it only from a test or a testing/ file, and import product code from app/kit's other public paths; then run ts-packwerk check",
+      "testing: app/editor uses app/kit's testing interface (app/kit/testing/fixtures.ts) without declaring it; add app/kit#testing to app/editor/pack.yml dependencies; then run ts-packwerk check",
     ])
   })
 
   it("flags a test that imports an undeclared interface", () => {
     const space = workspace([importer(), support()], [uses("app/editor/editor.test.ts", "app/kit/testing/fixtures.ts")])
     expect(messages(space)).toEqual([
-      "testing: app/editor uses app/kit's testing interface (app/kit/testing/fixtures.ts) without declaring it; add app/kit#testing to app/editor/pack.yml dependencies",
+      "testing: app/editor uses app/kit's testing interface (app/kit/testing/fixtures.ts) without declaring it; add app/kit#testing to app/editor/pack.yml dependencies; then run ts-packwerk check",
     ])
   })
 
   it("flags the owning pack's product code importing its own test support, without asking for a declaration", () => {
     const space = workspace([support()], [uses("app/kit/product.ts", "app/kit/testing/fixtures.ts")])
     expect(messages(space)).toEqual([
-      "testing: app/kit/testing/fixtures.ts is test support in app/kit; import it only from a test or a testing/ file",
+      "testing: app/kit/testing/fixtures.ts is test support in app/kit; import it only from a test or a testing/ file, and import product code from app/kit's other public paths; then run ts-packwerk check",
     ])
   })
 
@@ -213,7 +232,7 @@ describe("the testing interface", () => {
       uses("app/editor/editor.test.ts", "app/kit/testing/fixtures.ts"),
     ])
     expect(messages(space)).toEqual([
-      "testing: app/kit/testing/fixtures.ts is test support in app/kit; import it only from a test or a testing/ file",
+      "testing: app/kit/testing/fixtures.ts is test support in app/kit; import it only from a test or a testing/ file, and import product code from app/kit's other public paths; then run ts-packwerk check",
     ])
   })
 
@@ -240,7 +259,7 @@ describe("the testing interface", () => {
       ],
     )
     expect(messages(space)).toEqual([
-      "testing: app/kit/testing/fixtures.ts is test support in app/kit; import it only from a test or a testing/ file",
+      "testing: app/kit/testing/fixtures.ts is test support in app/kit; import it only from a test or a testing/ file, and import product code from app/kit's other public paths; then run ts-packwerk check",
     ])
   })
 })
@@ -259,6 +278,139 @@ describe("tables", () => {
         (item) => `${item.rule} ${item.file}:${String(item.line)} -> ${item.target} (${item.toPack})`,
       ),
     ).toEqual(["table app/mcp/mcp.ts:7 -> deck.doom (app/doom)"])
+  })
+})
+
+describe("privacy messages", () => {
+  it("name at most three public paths, so a wide door stays one readable line", () => {
+    const open = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"].map((file) => `lib/${file}`)
+    const space = workspace(
+      [pack("app", { dependencies: ["lib"] }), pack("lib", { publicPaths: open })],
+      [uses("app/x.ts", "lib/z.ts")],
+    )
+    expect(findings(space).map((item) => item.message)).toEqual([
+      "lib/z.ts is private to lib; import a public path (lib/a.ts, lib/b.ts, lib/c.ts and 2 more) or add this file to public in lib/pack.yml; to see what the public paths export, run ts-packwerk door lib",
+    ])
+  })
+})
+
+describe("privacy message for a pack with a door", () => {
+  it("says to add the name under the file's source in door: and generate", async () => {
+    const repo = makeRepo({
+      "packwerk.yml": 'include: ["**/*.ts"]\n',
+      "app/pack.yml": "dependencies: [lib]\n",
+      "app/x.ts": 'import { z } from "../lib/inner/z.js"\nexport const x = z\n',
+      "lib/pack.yml": "door:\n  index.ts:\n    inner/y.ts: [y]\n",
+      "lib/index.ts": 'export { y } from "./inner/y.js"\n',
+      "lib/inner/y.ts": "export const y = 1\n",
+      "lib/inner/z.ts": "export const z = 1\n",
+    })
+    const out: string[] = []
+    await runCli(["check", "--root", repo.root], { out: (text) => out.push(text), err: (text) => out.push(text) })
+    repo.remove()
+    expect(out.join("\n")).toContain(
+      "lib/inner/z.ts is private to lib; import a public path (lib/index.ts) or add the names you need under inner/z.ts in the door: entry of lib/pack.yml, then run ts-packwerk generate lib",
+    )
+  })
+})
+
+describe("nested packs", () => {
+  const message = (space: Workspace) => findings(space).map((item) => `${item.rule}  ${item.message}`)
+
+  it("pass when the parent keeps only its door and depends on each nested pack", () => {
+    const space = workspace(
+      [
+        pack("app/doom", { dependencies: ["app/doom/media", "app/doom/model"] }),
+        pack("app/doom/media", { dependencies: ["app/doom/model"] }),
+        pack("app/doom/model"),
+      ],
+      [
+        uses("app/doom/index.ts", "app/doom/media/index.ts"),
+        uses("app/doom/index.ts", "app/doom/model/index.ts"),
+        uses("app/doom/testing/fake.ts", "app/doom/model/index.ts"),
+        uses("app/doom/media/a.ts", "app/doom/model/index.ts"),
+      ],
+    )
+    expect(findings(space)).toEqual([])
+  })
+
+  it("say a file the nested pack needs is still in the parent, and point to plan instead of a dependency", () => {
+    const space = workspace(
+      [pack("app/doom", { dependencies: ["app/doom/media"], enforcePrivacy: false }), pack("app/doom/media")],
+      [uses("app/doom/index.ts", "app/doom/media/index.ts"), uses("app/doom/media/a.ts", "app/doom/shape.ts")],
+    )
+    expect(message(space)).toEqual([
+      "dependency  app/doom/media uses app/doom/shape.ts, which is still in its parent pack app/doom: that file has not been moved into a pack yet. Do not list app/doom as a dependency, which would make a cycle; move the file into app/doom/media or a nested pack app/doom/media depends on, and to see what is left of the split, run ts-packwerk plan --map <split map>, where <split map> is a map (the JSON file plan and move take: packs bottom first, then files and folders to move)",
+    ])
+  })
+
+  it("name the file that holds each name a nested pack reads through its parent's door", async () => {
+    const repo = makeRepo({
+      "packwerk.yml": 'include: ["**/*.ts"]\ntests: true\n',
+      "package.json": JSON.stringify({ name: "app", type: "module" }),
+      "doom/pack.yml": "dependencies: [doom/model]\npublic: [index.ts]\n",
+      "doom/index.ts": 'export { shape } from "./model/shape.ts"\nexport * from "./model/ink.ts"\nexport { left } from "./left.ts"\n',
+      "doom/left.ts": "export const left = 1\n",
+      "doom/model/pack.yml": "public: [shape.ts, ink.ts]\n",
+      "doom/model/shape.ts": "export const shape = 1\n",
+      "doom/model/ink.ts": "export const ink = 1\n",
+      "doom/model/shape.test.ts": 'import { shape, ink, left } from "../index.ts"\nexport const seen = [shape, ink, left]\n',
+    })
+    try {
+      const found = findings(await loadWorkspace(repo.root)).filter((item) => item.rule === "dependency")
+      expect(found.map((item) => item.message)).toEqual([
+        "doom/model imports doom/index.ts, the door of its parent pack doom; a parent depends on its nested packs and never the other way, so import each name from the file that holds it: shape from doom/model/shape.ts, ink from doom/model/ink.ts, left from doom/left.ts, which is still in doom and must move into a nested pack first; then run ts-packwerk check",
+      ])
+    } finally {
+      repo.remove()
+    }
+  })
+
+  it("tell a test that reads a pack above its own to move up into that pack", () => {
+    const space = workspace(
+      [pack("app/doom/core"), pack("app/doom/media", { dependencies: ["app/doom/core"] })],
+      [uses("app/doom/core/logo.test.ts", "app/doom/media/index.ts")],
+    )
+    expect(message(space)).toEqual([
+      "dependency  app/doom/core uses app/doom/media (app/doom/media/index.ts), but app/doom/media already depends on app/doom/core (app/doom/media -> app/doom/core), so listing it would make a cycle; app/doom/core/logo.test.ts is test code, so move it into app/doom/media, which can read both: run ts-packwerk move app/doom/core/logo.test.ts app/doom/media/logo.test.ts",
+    ])
+  })
+
+  it("never ask for a dependency that would close a cycle", () => {
+    const space = workspace(
+      [pack("app/a", { dependencies: ["app/b"] }), pack("app/b", { dependencies: ["app/c"] }), pack("app/c")],
+      [uses("app/c/x.ts", "app/a/index.ts")],
+    )
+    expect(message(space)).toEqual([
+      "dependency  app/c uses app/a (app/a/index.ts), but app/a already depends on app/c (app/a -> app/b -> app/c), so listing it would make a cycle; move what app/c needs from app/a into app/c or a pack both depend on; to see what it reads, run ts-packwerk door app/a",
+    ])
+  })
+})
+
+describe("cycle findings", () => {
+  it("tell a nested pack to drop its parent from its dependencies", () => {
+    const space = workspace(
+      [pack("app/doom", { dependencies: ["app/doom/media"] }), pack("app/doom/media", { dependencies: ["app/doom"] })],
+      [],
+    )
+    expect(findings(space).map((item) => item.message)).toEqual([
+      "dependencies form a cycle: app/doom -> app/doom/media -> app/doom; a nested pack never depends on its parent pack, so remove app/doom from app/doom/media/pack.yml, and move the files it needs out of the parent into nested packs; to see what is left, run ts-packwerk plan --map <split map>, where <split map> is a map (the JSON file plan and move take: packs bottom first, then files and folders to move)",
+    ])
+  })
+
+
+  it("print a loop that exists in the declared dependencies", () => {
+    const space = workspace(
+      [
+        pack("app/doom", { dependencies: ["app/media", "app/redact"] }),
+        pack("app/media", { dependencies: ["app/doom"] }),
+        pack("app/redact", { dependencies: ["app/doom"] }),
+      ],
+      [],
+    )
+    expect(findings(space).map((item) => item.message)).toEqual([
+      "dependencies form a cycle: app/doom -> app/media -> app/doom (the loop holds app/doom, app/media, app/redact); remove the dependency that should not be there from its pack.yml and move the code that needs it; then run ts-packwerk check",
+    ])
   })
 })
 

@@ -37,7 +37,7 @@ export const boundaries = {
       Program() {
         const workspace = fileWorkspace(root, file, context.sourceCode?.text)
         if (workspace.problems.length > 0) return
-        const own = findings(workspace).filter((finding) => finding.file === file && finding.rule !== "cycle")
+        const own = findings(workspace).filter((finding) => finding.file === file && finding.rule !== "cycle" && finding.rule !== "home")
         for (const finding of judge(own, readTodos(root, workspace.packs)).fresh) {
           const start = { line: finding.line, column: finding.column - 1 }
           context.report({ loc: { start, end: start }, message: `${finding.rule}: ${finding.message}` })

@@ -1,4 +1,4 @@
-import { parseSync } from "oxc-parser"
+import { parseFile } from "./parsed.ts"
 import { lineStarts, position } from "./positions.ts"
 
 export type TypeGap = {
@@ -49,7 +49,7 @@ export const typeGapsIn = (file: string, source: string): TypeGap[] => {
     if (node.returnType === undefined || node.returnType === null) gap(node, name)
     else if (!(node.params as unknown[]).every(typed)) gap(node, `${name} parameters`)
   }
-  for (const statement of (parseSync(file, source).program as unknown as { body: Node[] }).body) {
+  for (const statement of (parseFile(file, source).program as unknown as { body: Node[] }).body) {
     const declaration = (statement.type === "ExportNamedDeclaration" ? statement.declaration : undefined) as
       | Node
       | undefined

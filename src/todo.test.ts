@@ -150,4 +150,40 @@ describe("the testing interface", () => {
       "apps/web/src/editor/editor.test.ts:1:26  testing  apps/web/src/editor uses apps/web/src/kit's testing interface (apps/web/src/kit/testing/fixtures.ts) without declaring it; add apps/web/src/kit#testing to apps/web/src/editor/pack.yml dependencies",
     )
   })
+
+  it("refuses a pack_todo.yml it cannot read, and leaves it as it was", async () => {
+    const file = "apps/web/src/editor/pack_todo.yml"
+    for (const [text, problem] of [
+      ["apps/web/src/kit:\n  apps/web/src/kit/theme.ts:\n    violation: [privacy]\n    files: [apps/web/src/editor/editor.ts]\n", "apps/web/src/kit apps/web/src/kit/theme.ts violation is not a setting; it holds only violations and files"],
+      ["apps/web/src/kit:\n  - apps/web/src/kit/theme.ts\n", "apps/web/src/kit must map each target to its violations and files"],
+      ["apps/web/src/kit\n", "must map each pack to its targets"],
+      ["apps/web/src/kit:\n  apps/web/src/kit/theme.ts:\n    violations: privacy\n    files: [apps/web/src/editor/editor.ts]\n", "apps/web/src/kit apps/web/src/kit/theme.ts violations must be a list"],
+    ] as const) {
+      repo = makeRepo({ ...app, "apps/web/src/editor/editor.ts": leaky, [file]: text })
+      repo.link("apps/web/node_modules/@acme/core", "packages/core")
+      for (const command of ["update-todo", "check"]) {
+        const result = await run(command)
+        expect(result.code).toBe(2)
+        expect(result.out).toContain(`config  ${file} ${problem}`)
+        expect(readFileSync(path.join(repo.root, file), "utf8")).toBe(text)
+      }
+      repo.remove()
+    }
+    repo = makeRepo(app)
+  })
+
+  it("names the YAML file it cannot parse, first", async () => {
+    for (const [file, text] of [
+      ["apps/web/src/kit/pack_todo.yml", "a: [b\n"],
+      ["apps/web/src/kit/pack.yml", "layer: [platform\n"],
+      ["packwerk.yml", "include: [a\n"],
+    ] as const) {
+      repo = makeRepo({ ...app, [file]: text })
+      const result = await run("check")
+      expect(result.code).toBe(2)
+      expect(result.out.split("\n")[0]).toMatch(new RegExp(`^config  ${file.replace(/\./g, "\\.")} is not valid YAML: [^\\n]+$`))
+      repo.remove()
+    }
+    repo = makeRepo(app)
+  })
 })

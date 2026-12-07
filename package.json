@@ -1,7 +1,7 @@
 {
   "name": "ts-packwerk",
-  "version": "0.1.5",
-  "description": "Packs for TypeScript: dependencies, privacy, layers, named interfaces and table ownership, checked in under a second. After Shopify's Packwerk.",
+  "version": "0.2.0",
+  "description": "Keeps a TypeScript repository organised: packs with boundaries, a home and a shape for every file, generated doors, and commands that move, split and scaffold. After Shopify's Packwerk.",
   "keywords": [
     "packwerk",
     "modular monolith",

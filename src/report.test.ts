@@ -225,7 +225,7 @@ describe("lint", () => {
         .Program?.()
     lint("apps/web/src/editor/editor.ts")
     expect(reports).toEqual([
-      "2:27 privacy: apps/web/src/kit/theme.ts is private to apps/web/src/kit; import a public path (apps/web/src/kit/index.ts) or add this file to its public list",
+      "2:27 privacy: apps/web/src/kit/theme.ts is private to apps/web/src/kit; import a public path (apps/web/src/kit/index.ts) or add this file to public in apps/web/src/kit/pack.yml; to see what the public paths export, run ts-packwerk door apps/web/src/kit",
     ])
     reports.length = 0
     expect((await run("update-todo", "--all")).code).toBe(0)

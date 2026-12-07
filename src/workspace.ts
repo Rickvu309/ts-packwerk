@@ -1,12 +1,14 @@
-import { existsSync, globSync, readFileSync, realpathSync } from "node:fs"
+import { existsSync, globSync, readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
-import { parse, parseSync, type EcmaScriptModule } from "oxc-parser"
-import { ResolverFactory, type ResolveResult } from "oxc-resolver"
 import { exportTarget } from "./package-exports.ts"
-import { globRequestsIn } from "./globs.ts"
-import { lineStarts, position } from "./positions.ts"
 import { typeGapsIn, type TypeGap } from "./public-types.ts"
-import { tableUsesIn, type TableUse } from "./tables.ts"
+import type { TableUse } from "./tables.ts"
+import { matchesGlob } from "./glob-match.ts"
+import { scanFile, scanSource, type Located, type Scan, type ScanJob } from "./scan.ts"
+import { scanHere, scanInWorkers } from "./scan-pool.ts"
+import { newResolver, type Resolved } from "./resolver.ts"
+import { maxFilesProblems } from "./max-files.ts"
+import { trackedFiles } from "./tracked.ts"
 
 import {
   configFile,
@@ -16,6 +18,7 @@ import {
   readConfig,
   readPack,
   skipDirectory,
+  unitProblems,
   type Config,
   type Pack,
 } from "./manifests.ts"
@@ -40,6 +43,7 @@ export type Reference = {
   readonly specifier: string
   readonly typeOnly: boolean
   readonly reexport: boolean
+  readonly names: readonly string[]
   readonly target: Target
 }
 
@@ -55,12 +59,18 @@ export type Workspace = {
   readonly problems: readonly string[]
 }
 
+const owners = new WeakMap<readonly Pack[], Map<string, Pack | undefined>>()
+
 export const packOf = (packs: readonly Pack[], file: string): Pack | undefined => {
+  const known = owners.get(packs) ?? new Map<string, Pack | undefined>()
+  owners.set(packs, known)
+  if (known.has(file)) return known.get(file)
   let owner: Pack | undefined
   for (const pack of packs) {
     const inside = pack.name === "." || file === pack.name || file.startsWith(`${pack.name}/`)
     if (inside && (owner === undefined || pack.name.length > owner.name.length || owner.name === ".")) owner = pack
   }
+  known.set(file, owner)
   return owner
 }
 
@@ -77,50 +87,6 @@ export const covers = (paths: readonly string[], file: string): boolean =>
   paths.some((entry) => file === entry || file.startsWith(`${entry.replace(/\/$/, "")}/`))
 
 export const isPublic = (pack: Pack, file: string): boolean => covers(pack.publicPaths, file)
-
-type Request = { specifier: string; offset: number; typeOnly: boolean; reexport: boolean }
-
-const literal = /^\s*(["'`])([^"'`$\\]*)\1\s*$/
-
-const requestsFrom = (module: EcmaScriptModule, source: string): Request[] => {
-  const requests: Request[] = module.staticImports.map((item) => ({
-    specifier: item.moduleRequest.value,
-    offset: item.moduleRequest.start,
-    typeOnly: item.entries.length > 0 && item.entries.every((entry) => entry.isType),
-    reexport: false,
-  }))
-  for (const item of module.staticExports) {
-    const reexports = item.entries.filter((entry) => entry.moduleRequest !== null)
-    const first = reexports[0]?.moduleRequest
-    if (first === undefined || first === null) continue
-    requests.push({
-      specifier: first.value,
-      offset: first.start,
-      typeOnly: reexports.every((entry) => entry.isType),
-      reexport: true,
-    })
-  }
-  for (const item of module.dynamicImports) {
-    const text = literal.exec(source.slice(item.moduleRequest.start, item.moduleRequest.end))
-    if (text?.[2] !== undefined)
-      requests.push({ specifier: text[2], offset: item.moduleRequest.start, typeOnly: false, reexport: false })
-  }
-  return requests
-}
-
-const allRequests = (
-  file: string,
-  source: string,
-  parsed: { module: EcmaScriptModule; program: unknown },
-  files: readonly string[],
-): Request[] => [
-  ...requestsFrom(parsed.module, source),
-  ...globRequestsIn(file, source, () => parsed.program, files).map((glob) => ({
-    ...glob,
-    typeOnly: false,
-    reexport: false,
-  })),
-]
 
 const jsonc = (text: string): string =>
   text
@@ -145,11 +111,11 @@ const extensionSwaps: Record<string, readonly string[]> = {
   ".d.ts": [".ts", ".tsx"],
 }
 
-export const openSetup = (given: string) => {
+export const openSetup = (given: string, onJob: (job: ScanJob) => void = () => undefined) => {
   const root = realpathSync(given)
   const problems: string[] = []
   const config = readConfig(root, problems)
-  const manifests = globSync(`**/${manifestFile}`, { cwd: root, exclude: (entry) => skipDirectory(entry) })
+  const manifests = trackedFiles(root).filter((file) => path.posix.basename(file) === manifestFile)
   const packs = manifests
     .map((manifest) => readPack(root, path.join(root, manifest), config, problems))
     .sort((left, right) => left.name.localeCompare(right.name))
@@ -160,17 +126,18 @@ export const openSetup = (given: string) => {
       for (const face of faces) {
         if (byName.get(other)?.interfaces.has(face) === false) {
           problems.push(
-            `${pack.name}/${manifestFile} depends on ${other}#${face}, which is not one of its public interfaces`,
+            `${pack.name}/${manifestFile} depends on ${other}#${face}, which is not one of its public interfaces; name one of the interfaces in ${other}/${manifestFile} public; then run ts-packwerk check`,
           )
         }
       }
     }
   }
+  problems.push(...maxFilesProblems(root, packs))
   const tableOwners = new Map<string, string>()
   for (const pack of packs) {
     for (const table of pack.ownsTables) {
       const other = tableOwners.get(table)
-      if (other !== undefined) problems.push(`${table} is owned by both ${other} and ${pack.name}`)
+      if (other !== undefined) problems.push(`${table} is owned by both ${other} and ${pack.name}; remove it from owns_tables in one of their pack.yml files; then run ts-packwerk check`)
       tableOwners.set(table, pack.name)
     }
   }
@@ -178,21 +145,40 @@ export const openSetup = (given: string) => {
   for (const pack of packs) {
     for (const dependency of pack.dependencies) {
       if (!names.has(dependency))
-        problems.push(`${pack.name}/${manifestFile} depends on ${dependency}, which is not a pack`)
+        problems.push(`${pack.name}/${manifestFile} depends on ${dependency}, which is not a pack; fix the name or remove it; then run ts-packwerk check`)
+    }
+    for (const name of pack.visibleTo ?? []) {
+      if (!names.has(name)) problems.push(`${pack.name}/${manifestFile} visible_to names ${name}, which is not a pack; fix the name or remove it; then run ts-packwerk check`)
     }
   }
 
   const matches = (file: string, patterns: readonly string[]) =>
-    patterns.some((pattern) => path.matchesGlob(file, pattern))
-  const files = globSync([...config.include], { cwd: root, exclude: (entry) => skipDirectory(path.basename(entry)) })
-    .map(posix)
+    patterns.some((pattern) => matchesGlob(file, pattern))
+  const unreadable: string[] = []
+  const files = globSync([...config.include], { cwd: root, withFileTypes: true, exclude: (entry) => skipDirectory(entry.name) })
+    .flatMap((entry) => {
+      const file = posix(path.relative(root, path.join(entry.parentPath, entry.name)))
+      if (entry.isFile()) return [file]
+      if (!entry.isSymbolicLink()) return []
+      const target = statSync(path.join(root, file), { throwIfNoEntry: false })
+      if (target === undefined) unreadable.push(file)
+      return target?.isFile() === true ? [file] : []
+    })
     .filter((file) => {
       if (matches(file, config.testExempt)) return false
       const excluded = matches(file, config.exclude)
       return !excluded || (config.tests && isTestPath(file))
     })
     .sort()
+  for (const file of unreadable.filter((item) => !matches(item, config.testExempt) && !matches(item, config.exclude)).sort())
+    problems.push(`${file} matches include but cannot be read; fix or remove it, or add it to exclude in ${configFile}; then run ts-packwerk check`)
   const fileSet = new Set(files)
+  const job: ScanJob = { root, files, tables, tableExempt: config.tableExempt }
+  onJob(job)
+  for (const pack of packs) {
+    if (pack.units.length === 0) continue
+    problems.push(...unitProblems(pack, files.filter((file) => packOf(packs, file) === pack)))
+  }
 
   const manifestsByDirectory = new Map<string, Manifest | undefined>()
   const nearestManifest = (directory: string): Manifest | undefined => {
@@ -256,13 +242,7 @@ export const openSetup = (given: string) => {
     return relative
   }
 
-  const resolver = new ResolverFactory({
-    tsconfig: "auto",
-    conditionNames: ["import", "module", "default"],
-    extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"],
-    extensionAlias: { ".js": [".ts", ".tsx", ".js"], ".jsx": [".tsx", ".jsx"], ".mjs": [".mts", ".mjs"] },
-    builtinModules: true,
-  })
+  const resolver = newResolver()
 
   const workspacePackages = new Map<string, { directory: string; manifest: Record<string, unknown> }>()
   for (const file of globSync("**/package.json", {
@@ -291,7 +271,7 @@ export const openSetup = (given: string) => {
     return config.tests && isTestPath(file) && rootDev.has(name) ? "dev" : "missing"
   }
 
-  const classify = (file: string, specifier: string, resolved: ResolveResult): Target => {
+  const classify = (file: string, specifier: string, resolved: Resolved): Target => {
     if (resolved.builtin !== undefined || specifier.startsWith("node:")) return { kind: "builtin" }
     const bare = isBare(specifier)
     const local = (source: string): Target =>
@@ -309,58 +289,48 @@ export const openSetup = (given: string) => {
     return { kind: "package", name, declared: declaredIn(file, name) }
   }
 
-  const targetOf = async (file: string, specifier: string): Promise<Target> =>
-    classify(file, specifier, await resolver.resolveFileAsync(path.join(root, file), specifier))
-
   const targetOfSync = (file: string, specifier: string): Target =>
     classify(file, specifier, resolver.resolveFileSync(path.join(root, file), specifier))
 
   const ownerOf = (file: string): string | undefined => nearestManifest(path.dirname(path.join(root, file)))?.directory
 
-  const tableUsesOf = (file: string, source: string): TableUse[] =>
-    tables.length > 0 && !config.tableExempt.some((pattern) => path.matchesGlob(file, pattern))
-      ? tableUsesIn(file, source, tables)
-      : []
 
   const allPackageRoots = [...workspacePackages.values()]
     .map((found) => posix(path.relative(root, found.directory)) || ".")
     .sort()
 
-  return { root, problems, config, packs, files, fileSet, targetOf, targetOfSync, ownerOf, tableUsesOf, allPackageRoots }
+  return { root, problems, config, packs, files, fileSet, classify, resolver, targetOfSync, ownerOf, job, allPackageRoots }
 }
 
-const referencesOf = (
-  file: string,
-  source: string,
-  requests: readonly Request[],
-  targets: readonly Target[],
-): Reference[] => {
-  const starts = lineStarts(source)
-  return requests.map((request, index) => ({
+const referencesOf = (file: string, requests: readonly Located[], targets: readonly Target[]): Reference[] =>
+  requests.map((request, index) => ({
     file,
-    ...position(starts, request.offset),
+    line: request.line,
+    column: request.column,
     specifier: request.specifier,
     typeOnly: request.typeOnly,
     reexport: request.reexport,
+    names: request.names,
     target: targets[index] ?? { kind: "unresolved", reason: "not resolved" },
   }))
-}
 
 export const loadWorkspace = async (given: string): Promise<Workspace> => {
-  const { root, problems, config, packs, files, fileSet, targetOf, ownerOf, tableUsesOf } = openSetup(given)
+  let scanning: Promise<Scan[]> | undefined
+  const { root, problems, config, packs, files, fileSet, classify, resolver, ownerOf, job } = openSetup(given, (early) => {
+    scanning = scanInWorkers(early)
+  })
   const packageRoots = new Set<string>()
   const tableUses: TableUse[] = []
-  const perFile = await Promise.all(
-    files.map(async (file) => {
-      const owner = ownerOf(file)
-      if (owner !== undefined) packageRoots.add(owner)
-      const source = readFileSync(path.join(root, file), "utf8")
-      const requests = allRequests(file, source, await parse(file, source), files)
-      tableUses.push(...tableUsesOf(file, source))
-      const targets = await Promise.all(requests.map((request) => targetOf(file, request.specifier)))
-      return referencesOf(file, source, requests, targets)
-    }),
-  )
+  const perFile = (await (scanning ?? scanHere(job, resolver))).map(({ file, requests, resolved, tableUses: uses }) => {
+    const owner = ownerOf(file)
+    if (owner !== undefined) packageRoots.add(owner)
+    tableUses.push(...uses)
+    return referencesOf(
+      file,
+      requests,
+      requests.map((request, index) => classify(file, request.specifier, resolved[index] ?? {})),
+    )
+  })
 
   const references = perFile.flat()
   const typeGaps: TypeGap[] = []
@@ -394,23 +364,28 @@ export const loadWorkspace = async (given: string): Promise<Workspace> => {
   }
 }
 
+export const referencesIn = (setup: ReturnType<typeof openSetup>, file: string): Reference[] => {
+  const { requests } = scanFile(setup.job, file)
+  return referencesOf(file, requests, requests.map((request) => setup.targetOfSync(file, request.specifier)))
+}
+
 const setups = new Map<string, ReturnType<typeof openSetup>>()
 
 export const fileWorkspace = (root: string, file: string, text?: string): Workspace => {
   const setup = setups.get(root) ?? openSetup(root)
   setups.set(root, setup)
-  const { problems, config, packs, targetOfSync, tableUsesOf, allPackageRoots } = setup
+  const { problems, config, packs, targetOfSync, job, allPackageRoots } = setup
   const source = text ?? readFileSync(path.join(root, file), "utf8")
-  const requests = allRequests(file, source, parseSync(file, source), setup.files)
+  const { requests, tableUses } = scanSource(job, file, source)
   const targets = requests.map((request) => targetOfSync(file, request.specifier))
   return {
     root,
     config,
     packs,
     files: [file],
-    references: referencesOf(file, source, requests, targets),
+    references: referencesOf(file, requests, targets),
     packageRoots: allPackageRoots,
-    tableUses: tableUsesOf(file, source),
+    tableUses,
     typeGaps: [],
     problems,
   }

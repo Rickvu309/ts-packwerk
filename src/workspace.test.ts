@@ -88,9 +88,22 @@ describe("loadWorkspace", () => {
       "apps/web/src/kit/pack.yml": "layer: nowhere\ndependencies: [apps/web/src/ghost]\npublic: [missing.ts]\n",
     })
     expect(workspace.problems).toEqual([
-      "apps/web/src/kit/pack.yml layer nowhere is not one of packwerk.yml layers",
-      "apps/web/src/kit/pack.yml public path apps/web/src/kit/missing.ts does not exist",
-      "apps/web/src/kit/pack.yml depends on apps/web/src/ghost, which is not a pack",
+      "apps/web/src/kit/pack.yml layer nowhere is not one of packwerk.yml layers; use one of them or add it there; then run ts-packwerk check",
+      "apps/web/src/kit/pack.yml public path apps/web/src/kit/missing.ts does not exist; fix the path or remove it; then run ts-packwerk check",
+      "apps/web/src/kit/pack.yml depends on apps/web/src/ghost, which is not a pack; fix the name or remove it; then run ts-packwerk check",
+    ])
+  })
+
+  it("refuses a key it does not know and names the nearest one, so a misspelled budget cannot vanish", async () => {
+    const workspace = await open({
+      "packwerk.yml": `${app["packwerk.yml"]}test_exmpt: []\ntodo_ceiling: 0\nmetadata:\n  ceiling: 0\n`,
+      "apps/web/src/kit/pack.yml": "layer: platform\nmax_public_name: 3\ncolour: blue\nmetadata: { owner: kit }\n",
+    })
+    expect(workspace.problems).toEqual([
+      "packwerk.yml test_exmpt is not a setting; rename it to test_exempt if that is what it means; then run ts-packwerk check",
+      "packwerk.yml todo_ceiling is not a setting; if another tool reads it, put it under metadata, as in metadata: { todo_ceiling: ... }; then run ts-packwerk check",
+      "apps/web/src/kit/pack.yml max_public_name is not a setting; rename it to max_public_names if that is what it means; then run ts-packwerk check",
+      "apps/web/src/kit/pack.yml colour is not a setting; if another tool reads it, put it under metadata, as in metadata: { colour: ... }; then run ts-packwerk check",
     ])
   })
 })
@@ -182,7 +195,7 @@ describe("owns_tables", () => {
       "apps/web/src/kit/pack.yml": "layer: platform\npublic: [index.ts, theme.ts]\nowns_tables: [app.theme]\n",
       "apps/web/src/editor/pack.yml": "layer: feature\ndependencies: [apps/web/src/kit]\nowns_tables: [app.theme]\n",
     })
-    expect(workspace.problems).toEqual(["app.theme is owned by both apps/web/src/editor and apps/web/src/kit"])
+    expect(workspace.problems).toEqual(["app.theme is owned by both apps/web/src/editor and apps/web/src/kit; remove it from owns_tables in one of their pack.yml files; then run ts-packwerk check"])
   })
 })
 

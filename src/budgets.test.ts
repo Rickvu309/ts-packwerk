@@ -1,0 +1,340 @@
+import { execFileSync } from "node:child_process"
+import { readFileSync, renameSync } from "node:fs"
+import path from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { runCli } from "./cli.ts"
+import { app, makeRepo, type Repo } from "./fixture.ts"
+
+let repo: Repo
+afterEach(() => repo.remove())
+
+const run = async (...argv: string[]) => {
+  const out: string[] = []
+  const code = await runCli([...argv, "--root", repo.root], {
+    out: (text) => out.push(text),
+    err: (text) => out.push(text),
+  })
+  return { code, out: out.join("\n") }
+}
+
+const kitWith = (budgets: string) => {
+  repo = makeRepo({
+    ...app,
+    "apps/web/src/kit/pack.yml": `layer: platform\npublic: [index.ts, theme.ts]\n${budgets}`,
+    "apps/web/src/kit/sizes.ts": "export const small = 1\n\nexport const large = 2\n",
+    "apps/web/src/kit/sizes.test.ts": 'import { small } from "./sizes.js"\nexport const seen = small\n',
+    "apps/web/src/kit/inner/pack.yml": "layer: platform\n",
+    "apps/web/src/kit/inner/index.ts": "export const inner = 1\nexport const deep = 2\n",
+  })
+  repo.link("apps/web/node_modules/@acme/core", "packages/core")
+}
+
+const git = (...args: string[]) => execFileSync("git", ["-C", repo.root, ...args], { stdio: "pipe" })
+
+const commit = () => {
+  git("init", "-q")
+  git("add", "-A")
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+}
+
+const small = (files: Readonly<Record<string, string>>, config = "") => {
+  repo = makeRepo({
+    "packwerk.yml": `include: ["**/*.ts"]\n${config}`,
+    "package.json": JSON.stringify({ name: "root", private: true }),
+    ...files,
+  })
+  commit()
+}
+
+describe("door budget", () => {
+  it("fails when an export * reaches a package whose names it cannot count", async () => {
+    kitWith("max_public_names: 9\n")
+    repo.write("apps/web/src/kit/theme.ts", 'export type Theme = { ink: string }\nexport * from "react"\n')
+    repo.write("apps/web/node_modules/react/package.json", JSON.stringify({ name: "react", main: "i.js" }))
+    repo.write("apps/web/node_modules/react/i.js", "exports.a = 1\n")
+    const result = await run("check")
+    expect(result.code).toBe(1)
+    expect(result.out).toContain(
+      "door_budget  apps/web/src/kit re-exports everything from react (apps/web/src/kit/theme.ts), which ts-packwerk cannot read, so its max_public_names cannot be checked; name what it re-exports instead of export *",
+    )
+  })
+
+  it("passes at the budget and fails one name over it, naming the count and the command", async () => {
+    kitWith("max_public_names: 2\n")
+    expect((await run("check")).code).toBe(0)
+    repo.write("apps/web/src/kit/theme.ts", "export type Theme = { ink: string }\nexport const ink = 1\n")
+    const over = await run("check")
+    expect(over.code).toBe(1)
+    expect(over.out).toContain(
+      "apps/web/src/kit/pack.yml:1:1  door_budget  apps/web/src/kit has 3 public names, over its max_public_names of 2; make the names nobody uses private; to see them, run ts-packwerk door apps/web/src/kit",
+    )
+  })
+
+  it("says when the budget can drop, without failing", async () => {
+    kitWith("max_public_names: 5\n")
+    const result = await run("check")
+    expect(result.code).toBe(0)
+    expect(result.out).toContain(
+      "note  apps/web/src/kit has 2 public names under its max_public_names of 5; lower it to 2",
+    )
+  })
+})
+
+describe("size budget", () => {
+  it("counts the pack's own non-test lines, leaving out a nested pack, and fails one line over", async () => {
+    kitWith("max_lines: 5\n")
+    expect((await run("check")).out).not.toContain("size_budget")
+    repo.write("apps/web/src/kit/sizes.ts", "export const small = 1\n\nexport const large = 2\nexport const huge = 3\n")
+    const over = await run("check")
+    expect(over.code).toBe(1)
+    expect(over.out).toContain(
+      "apps/web/src/kit/pack.yml:1:1  size_budget  apps/web/src/kit has 6 non-test lines, over its max_lines of 5; split it into nested packs: find the split with ts-packwerk graph apps/web/src/kit, then cost it with ts-packwerk plan --map <split map>, where <split map> is a map (the JSON file plan and move take: packs bottom first, then files and folders to move)",
+    )
+  })
+
+  it("cannot be recorded in pack_todo.yml", async () => {
+    kitWith("max_lines: 4\n")
+    const recorded = await run("update-todo", "--all")
+    expect(recorded.code).toBe(1)
+    expect(recorded.out).toContain("size_budget")
+    expect((await run("check")).code).toBe(1)
+  })
+})
+
+describe("budgets only shrink", () => {
+  it("fails a raised or dropped budget against --base, and passes a lowered one", async () => {
+    kitWith("max_public_names: 3\nmax_lines: 6\n")
+    commit()
+    expect((await run("check", "--base", "HEAD")).code).toBe(0)
+
+    repo.write("apps/web/src/kit/pack.yml", "layer: platform\npublic: [index.ts, theme.ts]\nmax_public_names: 4\n")
+    const raised = await run("check", "--base", "HEAD")
+    expect(raised.code).toBe(1)
+    expect(raised.out).toContain(
+      "door_budget  apps/web/src/kit raised its max_public_names from 3 to 4; budgets only shrink",
+    )
+    expect(raised.out).toContain(
+      "size_budget  apps/web/src/kit dropped its max_lines of 6; budgets only shrink, so put it back",
+    )
+
+    repo.write(
+      "apps/web/src/kit/pack.yml",
+      "layer: platform\npublic: [index.ts, theme.ts]\nmax_public_names: 2\nmax_lines: 5\n",
+    )
+    expect((await run("check", "--base", "HEAD")).code).toBe(0)
+    expect((await run("check")).code).toBe(0)
+  })
+
+  it("follows a pack folder moved since --base, and fails a budget raised in the same change", async () => {
+    kitWith("max_public_names: 3\n")
+    commit()
+    git("mv", "apps/web/src/kit", "apps/web/src/tools")
+    repo.write("apps/web/src/tools/pack.yml", "layer: platform\npublic: [index.ts, theme.ts]\nmax_public_names: 9\n")
+    repo.write("apps/web/src/editor/pack.yml", "layer: feature\ndependencies: [apps/web/src/tools]\n")
+    repo.write("apps/web/src/pack.yml", "layer: app\ndependencies: [apps/web/src/editor, apps/web/src/tools]\n")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "move and raise")
+    const raised = await run("check", "--base", "HEAD~1")
+    expect(raised.code).toBe(1)
+    expect(raised.out).toContain(
+      "door_budget  apps/web/src/tools raised its max_public_names from 3 to 9; budgets only shrink",
+    )
+  })
+
+  it("fails a pack with a budget it cannot match when a pack with a budget is gone", async () => {
+    kitWith("max_public_names: 3\n")
+    commit()
+    renameSync(path.join(repo.root, "apps/web/src/kit"), path.join(repo.root, "apps/web/src/tools"))
+    repo.write("apps/web/src/editor/pack.yml", "layer: feature\ndependencies: [apps/web/src/tools]\n")
+    repo.write("apps/web/src/pack.yml", "layer: app\ndependencies: [apps/web/src/editor, apps/web/src/tools]\n")
+    const result = await run("check", "--base", "HEAD")
+    expect(result.code).toBe(1)
+    expect(result.out).toContain(
+      "door_budget  apps/web/src/tools has a budget but matches no pack at HEAD, so ts-packwerk cannot tell whether a moved pack raised it",
+    )
+  })
+
+  it("passes a new pack with a budget against --base", async () => {
+    kitWith("")
+    commit()
+    repo.write("apps/web/src/fresh/pack.yml", "layer: platform\nmax_public_names: 1\n")
+    repo.write("apps/web/src/fresh/index.ts", "export const fresh = 1\n")
+    expect((await run("check", "--base", "HEAD")).code).toBe(0)
+  })
+
+  it("fails a removed pack.yml whose files stay, naming the budget it had", async () => {
+    small({
+      "app/pack.yml": "public: [index.ts]\n",
+      "app/index.ts": "export const app = 1\n",
+      "app/kit/pack.yml": "public: [index.ts]\nmax_public_names: 2\nmax_lines: 3\n",
+      "app/kit/index.ts": "export const kit = 1\n",
+    })
+    git("rm", "-q", "app/kit/pack.yml")
+    repo.write("app/kit/index.ts", "export const kit = 1\nexport const more = 2\nexport const most = 3\nexport const all = 4\n")
+    const result = await run("check", "--base", "HEAD")
+    expect(result.code).toBe(1)
+    expect(result.out).toContain(
+      "door_budget  app/kit had max_public_names 2 at HEAD, but its pack.yml is gone and its files now sit in app; budgets only shrink, so put app/kit/pack.yml back with its budgets; then run ts-packwerk check --base HEAD",
+    )
+    expect(result.out).toContain("size_budget  app/kit had max_lines 3 at HEAD")
+  })
+
+  it("fails a budget dropped by a pack moved since --base", async () => {
+    small({
+      "kit/pack.yml": "public: [index.ts]\nmax_public_names: 1\nmax_files: 4\n",
+      "kit/index.ts": "export const kit = 1\nexport type Kit = { size: number; name: string; parts: string[] }\n",
+      "kit/x.ts": "export const x = 1\n",
+    })
+    git("mv", "kit", "kit2")
+    repo.write("kit2/pack.yml", "public: [index.ts]\n")
+    repo.write(
+      "kit2/index.ts",
+      "export const kit = 1\nexport type Kit = { size: number; name: string; parts: string[] }\nexport const more = 2\n",
+    )
+    const result = await run("check", "--base", "HEAD")
+    expect(result.code).toBe(1)
+    expect(result.out).toContain("door_budget  kit2 dropped its max_public_names of 1; budgets only shrink")
+    expect(result.out).toContain("folder_size  kit2 dropped its max_files of 4; budgets only shrink")
+  })
+
+  it("fails a pack whose files moved into a pack that was already there", async () => {
+    small({
+      "kit/pack.yml": "max_lines: 9\n",
+      "kit/a.ts": "export const a = 1\n",
+      "core/pack.yml": "max_lines: 90\n",
+      "core/b.ts": "export const b = 1\n",
+      "core/c.ts": "export const c = 1\n",
+    })
+    git("mv", "kit/a.ts", "core/a.ts")
+    git("rm", "-q", "kit/pack.yml")
+    const result = await run("check", "--base", "HEAD")
+    expect(result.code).toBe(1)
+    expect(result.out).toContain("size_budget  kit had max_lines 9 at HEAD, but its pack.yml is gone and its files now sit in core")
+  })
+
+  it("passes a pack whose files are all gone, and a nested pack carved out of a pack with budgets", async () => {
+    small({
+      "kit/pack.yml": "public: [index.ts]\nmax_public_names: 2\nmax_lines: 20\n",
+      "kit/index.ts": "export const kit = 1\n",
+      "kit/x.ts": "export const x = 1\n",
+      "kit/y.ts": "export const y = 1\n",
+      "old/pack.yml": "max_lines: 4\n",
+      "old/o.ts": "export const o = 1\n",
+    })
+    git("rm", "-rq", "old")
+    repo.write("kit/inner/pack.yml", "public: [x.ts]\nmax_lines: 2\n")
+    git("mv", "kit/x.ts", "kit/inner/x.ts")
+    git("mv", "kit/y.ts", "kit/inner/y.ts")
+    const result = await run("check", "--base", "HEAD")
+    expect(result.out).not.toContain("dropped")
+    expect(result.out).not.toContain("matches no pack")
+    expect(result.code).toBe(0)
+  })
+
+  it("fails a max_files raised or dropped since --base, in a pack, a folder entry or packwerk.yml", async () => {
+    small(
+      {
+        "kit/pack.yml": "max_files: 4\n",
+        "kit/a.ts": "export const a = 1\n",
+        "other/pack.yml": "max_files: { .: 3, deep: 2 }\n",
+        "other/o.ts": "export const o = 1\n",
+        "other/deep/d.ts": "export const d = 1\n",
+      },
+      "max_files: 5\n",
+    )
+    expect((await run("check", "--base", "HEAD")).code).toBe(0)
+    repo.write("kit/pack.yml", "max_files: 6\n")
+    repo.write("other/pack.yml", "max_files: { .: 3 }\n")
+    repo.write("packwerk.yml", 'include: ["**/*.ts"]\nmax_files: 7\n')
+    const result = await run("check", "--base", "HEAD")
+    expect(result.code).toBe(1)
+    expect(result.out).toContain("folder_size  kit raised its max_files from 4 to 6; budgets only shrink")
+    expect(result.out).toContain("folder_size  other dropped its max_files deep of 2; budgets only shrink")
+    expect(result.out).toContain("folder_size  packwerk.yml raised its max_files from 5 to 7; budgets only shrink")
+    repo.write("kit/pack.yml", "max_files: 3\n")
+    repo.write("other/pack.yml", "max_files: 2\n")
+    repo.write("packwerk.yml", 'include: ["**/*.ts"]\n')
+    expect((await run("check", "--base", "HEAD")).out).toContain("packwerk.yml dropped its max_files of 5")
+    repo.write("packwerk.yml", 'include: ["**/*.ts"]\nmax_files: 5\n')
+    expect((await run("check", "--base", "HEAD")).code).toBe(0)
+  })
+
+  it("refuses a base that is not a commit", async () => {
+    kitWith("max_lines: 6\n")
+    commit()
+    const result = await run("check", "--base", "nowhere")
+    expect(result.code).toBe(2)
+    expect(result.out).toContain("--base nowhere is not a commit")
+  })
+
+  it("refuses a budget that is not a whole number", async () => {
+    kitWith("max_lines: many\n")
+    const result = await run("check")
+    expect(result.code).toBe(2)
+    expect(result.out).toContain("apps/web/src/kit/pack.yml max_lines must be a whole number")
+  })
+})
+
+const blocks = {
+  "apps/web/src/blocks/pack.yml": 'layer: feature\nunits: ["charts/*"]\n',
+  "apps/web/src/blocks/shared.ts": "export const ink = 1\n",
+  "apps/web/src/blocks/charts/axis.ts": "export const axis = 1\n",
+  "apps/web/src/blocks/charts/pie/pie.ts": 'import { ink } from "../../shared.js"\nexport const pie = ink\n',
+  "apps/web/src/blocks/charts/bar/bar.ts":
+    'import { axis } from "../axis.js"\nimport { ink } from "../../shared.js"\nexport const bar = [axis, ink]\n',
+}
+
+describe("unit rule", () => {
+  it("lets units import shared files, and fails a unit importing another unit", async () => {
+    repo = makeRepo({ ...app, ...blocks })
+    repo.link("apps/web/node_modules/@acme/core", "packages/core")
+    expect((await run("check")).code).toBe(0)
+
+    repo.write(
+      "apps/web/src/blocks/charts/bar/bar.ts",
+      'import { pie } from "../pie/pie.js"\nimport { axis } from "../axis.js"\nexport const bar = [pie, axis]\n',
+    )
+    const crossed = await run("check")
+    expect(crossed.code).toBe(1)
+    expect(crossed.out).toContain(
+      "apps/web/src/blocks/charts/bar/bar.ts:1:21  unit  unit apps/web/src/blocks/charts/bar imports apps/web/src/blocks/charts/pie/pie.ts from unit apps/web/src/blocks/charts/pie; move the code both need out of the unit folders of apps/web/src/blocks",
+    )
+  })
+
+  it("records a pack's unit debt in pack_todo.yml, which then only shrinks", async () => {
+    repo = makeRepo({
+      ...app,
+      ...blocks,
+      "apps/web/src/blocks/charts/bar/bar.ts": 'import { pie } from "../pie/pie.js"\nexport const bar = pie\n',
+    })
+    repo.link("apps/web/node_modules/@acme/core", "packages/core")
+    expect((await run("update-todo", "--all")).code).toBe(0)
+    const todo = readFileSync(path.join(repo.root, "apps/web/src/blocks/pack_todo.yml"), "utf8")
+    expect(todo).toContain("apps/web/src/blocks/charts/pie/pie.ts:\n    violations:\n      - unit")
+    expect((await run("check")).code).toBe(0)
+
+    repo.write("apps/web/src/blocks/charts/pie/pie.ts", 'import { bar } from "../bar/bar.js"\nexport const pie = bar\n')
+    expect((await run("check")).out).toContain("charts/pie/pie.ts:1:21  unit")
+  })
+
+  it("refuses unit globs where one unit folder holds another", async () => {
+    repo = makeRepo({ ...app, ...blocks, "apps/web/src/blocks/pack.yml": 'layer: feature\nunits: ["charts/*", "charts"]\n' })
+    repo.link("apps/web/node_modules/@acme/core", "packages/core")
+    const result = await run("check")
+    expect(result.code).toBe(2)
+    expect(result.out).toContain(
+      "config  apps/web/src/blocks/pack.yml units charts and charts/* overlap: unit apps/web/src/blocks/charts holds unit apps/web/src/blocks/charts/bar; make the globs pick folders that do not nest",
+    )
+  })
+
+  it("shows budgets, counts and units in explain", async () => {
+    kitWith("max_public_names: 2\n")
+    repo.write("apps/web/src/blocks/pack.yml", 'layer: feature\nunits: ["charts/*"]\n')
+    repo.write("apps/web/src/blocks/shared.ts", "export const ink = 1\n")
+    const kit = await run("explain", "apps/web/src/kit")
+    expect(kit.out).toContain("public names: 2 (budget 2)")
+    expect(kit.out).toContain("non-test lines: 5 (no budget)")
+    expect(kit.out).toContain("units: none")
+    expect((await run("explain", "apps/web/src/blocks")).out).toContain("units: charts/*")
+  })
+})

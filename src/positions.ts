@@ -14,3 +14,5 @@ export const position = (starts: readonly number[], offset: number): { line: num
   }
   return { line: low + 1, column: offset - (starts[low] ?? 0) + 1 }
 }
+
+export const lineCount = (text: string): number => text.split("\n").length - (text.endsWith("\n") ? 1 : 0)
