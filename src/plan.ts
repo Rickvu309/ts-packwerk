@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
+import { crossDoors, type Crossings } from "./cross.ts"
 import { exportWalker } from "./exports.ts"
 import { namesRead } from "./names.ts"
 import { lineCount } from "./positions.ts"
@@ -397,3 +398,97 @@ export const compareText = (named: readonly (readonly [string, Plan])[]): string
   })
   return ["# compare", "", ...table([header, ...rows]), "", "lines per pack, bottom first:", ...packRows]
 }
+
+const testStem = /\.(?:test|spec)\.[cm]?[jt]sx?$/
+
+export const moveFinal = (workspace: Workspace, map: PackMap): ((file: string) => string) => {
+  const siblings = new Map<string, string>()
+  const stem = (file: string) => file.replace(/\.(?:d\.ts|[cm]?[jt]sx?|json)$/, "")
+  for (const [from, to] of Object.entries(map.files))
+    for (const file of workspace.files) {
+      const at = file.search(testStem)
+      if (at >= 0 && file.slice(0, at) === stem(from) && map.files[file] === undefined) siblings.set(file, stem(to) + file.slice(at))
+    }
+  return (file) => {
+    const named = destinationOf(map, file)
+    return named !== file ? named : (siblings.get(file) ?? file)
+  }
+}
+
+export const planIntoPacks = (workspace: Workspace, map: PackMap): Crossings =>
+  crossDoors(workspace, moveFinal(workspace, map), { expose: false, words: false })
+
+const counted = (amount: number, word: string): string => `${String(amount)} ${word}${amount === 1 ? "" : "s"}`
+
+const listed = (items: readonly string[]): string => [...new Set(items)].sort().join(", ")
+
+export const intoPacksText = (workspace: Workspace, result: Crossings, mapFile: string): string[] => {
+  const pairs = [...new Set(result.moved.map((item) => `${item.source}\n${item.target}`))].map((key) => key.split("\n") as [string, string])
+  const lines = [
+    `# plan ${mapFile}`,
+    "",
+    `${counted(result.moved.length, "file")} move into packs that exist: ${pairs.map(([from, to]) => `${from} -> ${to}`).join(", ")}`,
+    "",
+  ]
+  for (const [source, target] of pairs) {
+    const through = result.through.filter((item) => item.pack === source)
+    const privates = result.private.filter((item) => item.pack === source)
+    const names = new Set([...through.flatMap((item) => item.names), ...privates.map((item) => item.name)])
+    if (names.size > 0) {
+      lines.push(`${target} -> ${source}, through ${source}'s doors: ${counted(names.size, "name")}, ${String(privates.length === 0 ? 0 : new Set(privates.map((item) => item.name)).size)} of them private`)
+      const shown = [...new Set(through.flatMap((item) => item.names))].sort(byName)
+      if (shown.length > 0) lines.push(`  public: ${shown.join(", ")}`)
+      for (const item of privates)
+        lines.push(`  private, to make public or move too: ${item.name} from ${item.holder}, read by ${item.file}`)
+      const pack = workspace.packs.find((item) => item.name === target)
+      if (pack !== undefined && !pack.dependencies.includes(source) && !pack.interfaceDependencies.has(source))
+        lines.push(`  ${target} must list ${source} in dependencies`)
+    }
+    const blocked = result.blocked.filter((item) => item.into === target && item.from === source)
+    if (blocked.length > 0) {
+      lines.push(`${source} -> ${target}: ${counted(blocked.length, "file")} would read a moved file, which no door passes on`)
+      for (const item of blocked) lines.push(`  ${item.file} reads ${item.target}`)
+    }
+  }
+  for (const item of result.leaving) {
+    lines.push(`names that leave ${item.pack}'s door: ${item.names.join(", ")}`)
+    const readers = result.readers.filter((reader) => reader.names.some((name) => item.names.includes(name)))
+    for (const pack of [...new Set(readers.map((reader) => reader.pack))].sort()) {
+      for (const how of ["here", "door", "whole"] as const) {
+        const files = readers.filter((reader) => reader.pack === pack && reader.how === how).map((reader) => reader.file)
+        if (files.length === 0) continue
+        const door = readers.find((reader) => reader.pack === pack && reader.how === how)?.door
+        lines.push(
+          how === "here"
+            ? `  read from ${pack}: ${listed(files)}, which will import ${item.to}`
+            : how === "door"
+              ? `  read from ${pack}: ${listed(files)}, which need ${door ?? "a door"} to export them; move --expose does that`
+              : `  read whole from ${pack}: ${listed(files)}; check what each needs`,
+        )
+      }
+    }
+  }
+  for (const item of result.untyped)
+    lines.push(`${item.pack} enforces written types on its public names: to make ${item.file} public, write the types of ${item.names.join(", ")}`)
+  for (const item of result.shrinkable)
+    lines.push(`${item.pack}'s door exports ${item.names.join(", ")}, which no other pack reads after the move`)
+  lines.push("", "next:")
+  if (result.blocked.length > 0) lines.push("  move every file that reads a moved file, or leave the file where it is")
+  if (result.private.length > 0 || result.readers.some((reader) => reader.how === "door"))
+    lines.push("  make each private name public, or let move --expose do it")
+  lines.push(`  ts-packwerk move --map ${mapFile} --dry-run   every edit; with --expose, the names it makes public`)
+  return lines
+}
+
+const byName = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0)
+
+export const intoPacksJson = (result: Crossings): object => ({
+  moved: result.moved,
+  through: result.through,
+  private: result.private,
+  blocked: result.blocked,
+  leaving: result.leaving,
+  readers: result.readers,
+  shrinkable: result.shrinkable,
+  untyped: result.untyped,
+})

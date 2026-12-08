@@ -68,7 +68,7 @@ describe("door budget", () => {
     const over = await run("check")
     expect(over.code).toBe(1)
     expect(over.out).toContain(
-      "apps/web/src/kit/pack.yml:1:1  door_budget  apps/web/src/kit has 3 public names, over its max_public_names of 2; make the names nobody uses private; to see them, run ts-packwerk door apps/web/src/kit",
+      "apps/web/src/kit/pack.yml:1:1  door_budget  apps/web/src/kit has 3 public names, over its max_public_names of 2; make a name private (ts-packwerk door apps/web/src/kit lists the ones nobody uses), or raise max_public_names to 3 in apps/web/src/kit/pack.yml",
     )
   })
 

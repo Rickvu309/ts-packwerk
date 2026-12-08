@@ -9,7 +9,7 @@ import { doorDiff, doorDiffText, parseSavedDoor } from "./door-diff.ts"
 import { contextText, context, explainLines } from "./context.ts"
 import { graphText, packGraph } from "./graph.ts"
 import { baseHealth, changesText, doorWorkspace, gotWorse, health, healthChanges, healthText, sources } from "./health.ts"
-import { compareText, mapProblems, plan, planText, readPackMap, totals, type PackMap } from "./plan.ts"
+import { compareText, intoPacksJson, intoPacksText, mapProblems, plan, planIntoPacks, planText, readPackMap, totals, type PackMap } from "./plan.ts"
 import { forgetTexts, move, readMoveMap } from "./move.ts"
 import { split } from "./split.ts"
 import { affected, docs, loopMembers, sarif, starterConfig } from "./report.ts"
@@ -34,7 +34,7 @@ import { givenFiles, testsCommand } from "./tests.ts"
 import { touches, touchesText } from "./touches.ts"
 import { configFile, openWorkspace, openSetup, packOf, type Pack, type Workspace } from "./workspace.ts"
 
-type Io = { readonly out: (line: string) => void; readonly err: (line: string) => void }
+type Io = { readonly out: (line: string) => void; readonly err: (line: string) => void; readonly step?: (what: string) => void }
 
 const usage = `usage: ts-packwerk <command> [options]
 
@@ -47,14 +47,14 @@ commands:
   door <pack> [--json]  every name the pack's public files export, who uses each, and the ones nobody or only tests use
   door <pack> --against <door.json> [--fail-on-removed]  names added and removed since a saved door --json
   graph <pack> [--json] imports among the pack's own files: value and type-only edges, the most imported files, cycles
-  plan --map <file> [--json]  cost a split before moving: lines per pack, imports across and up the order, the door each pack needs
+  plan --map <file> [--json]  cost a split before moving: lines per pack, imports across and up the order, the door each pack needs; a map with no packs costs a move into packs that exist: what would cross which door, both ways
   compare <map> <map> [<map>]  the totals of two or three maps side by side
   affected [files...]   list the packs a change reaches; without files, the files changed since --base
   touches [files...] [--max <n>] [--json]  the packs whose own files a change edits, public files named; fail above n packs
   tests [files...] [--run <command>] [--batch <n>] [--strict] [--types] [--json]  the test files a change can break; without files, the files changed since --base
   docs --out <file>     write a page of every pack, its layer, interfaces and dependencies
   docs --out <file> --check  fail when that page is stale
-  move <from> <to>      move a file or folder and rewrite every reference to it
+  move <from> <to> [--expose] [--allow-violations]  move a file or folder and rewrite every reference to it; into another pack, through its doors, --expose making public the names it needs; --allow-violations writes a move that goes over a door budget or up a layer
   where <path or file name> [--json]  the pack and layout entry that admit a path, or up to five places it could go
   generate [pack...] [--dry-run] [--json]  write each door and list pack.yml declares, only where its meaning changed
   generate --adopt <door file>  write a hand-written door's re-exports into its pack.yml door entry
@@ -146,7 +146,7 @@ const flagsOf: Readonly<Record<string, readonly string[]>> = {
   touches: ["--base", "--json", "--max"],
   tests: ["--base", "--batch", "--json", "--run", "--strict", "--types"],
   docs: ["--check", "--out"],
-  move: ["--dry-run", "--map"],
+  move: ["--allow-violations", "--dry-run", "--expose", "--map"],
   split: ["--dry-run", "--json", "--map", "--step"],
   where: ["--json"],
   generate: ["--adopt", "--dry-run", "--json"],
@@ -264,7 +264,9 @@ const runCommand = async (argv: readonly string[], io: Io): Promise<number> => {
       mapFile !== undefined
         ? readMoveMap(readFileSync(path.resolve(mapFile), "utf8"))
         : { files: folder ? {} : { [from ?? ""]: to ?? "" }, folders: folder ? { [from ?? ""]: to ?? "" } : {} }
-    return move(root, map, flags.has("--dry-run"), io)
+    const extra = ["--expose", "--allow-violations"].filter((flag) => flags.has(flag))
+    const command = ["ts-packwerk move", ...(mapFile !== undefined ? ["--map", mapFile] : [from ?? "", to ?? ""]), ...extra].join(" ")
+    return move(root, map, flags.has("--dry-run"), io, { expose: flags.has("--expose"), allowViolations: flags.has("--allow-violations"), command })
   }
   if (command === "new") return runNew(root, rest, flags.has("--dry-run"), io)
   if (command === "split") {
@@ -393,6 +395,12 @@ const runCommand = async (argv: readonly string[], io: Io): Promise<number> => {
     if (problems.length > 0) {
       for (const problem of problems) io.err(`map  ${problem}`)
       return 2
+    }
+    const [single] = maps
+    if (command === "plan" && single !== undefined && single[1].packs.length === 0) {
+      const result = planIntoPacks(workspace, single[1])
+      io.out(json ? JSON.stringify(intoPacksJson(result), null, 2) : intoPacksText(workspace, result, single[0]).join("\n"))
+      return 0
     }
     const names = distinctNames(files)
     const results = maps.map(([file, map], index) => [names[index] ?? file, plan(workspace, map)] as const)

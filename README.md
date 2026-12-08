@@ -22,12 +22,13 @@ ts-packwerk explain <pack>             # what a pack enforces, exposes, uses and
 ts-packwerk door <pack>                # every public name, who uses it, and the ones only tests or nobody use
 ts-packwerk graph <pack>               # imports among a pack's own files, value apart from type-only, and its cycles
 ts-packwerk plan --map split.json      # cost a split before moving a file: lines, imports up the order, doors
+ts-packwerk plan --map moves.json      # cost a move into packs that exist: what crosses which door, both ways
 ts-packwerk compare a.json b.json      # two or three maps' totals side by side
 ts-packwerk affected [files...]        # packs a change reaches; without files, the diff from --base (origin/main)
 ts-packwerk touches [files...]         # packs a change edits, public files named; --max 1 fails a change that edits two
 ts-packwerk tests [files...]           # the test files a change can break, and the commands to run them
 ts-packwerk docs --out packs.md        # a page of what every pack declares; add --check to fail when it is stale
-ts-packwerk move <from> <to>           # move a file or folder and rewrite every reference to it
+ts-packwerk move <from> <to>           # move a file or folder and rewrite every reference to it; --expose and --allow-violations, see move
 ts-packwerk move --map moves.json      # move many at once; --dry-run prints every edit and writes nothing
 ts-packwerk split --map split.json     # split a pack into the map's nested packs, one step per pack; --step, --dry-run, --json
 ts-packwerk where <path or file name>  # the layout entry that admits a path, or the places it could go; --json for machines
@@ -89,7 +90,7 @@ A key ts-packwerk does not know is a configuration error that names the nearest 
 
 Every path in `pack.yml`, in `public` and its interfaces as in `units`, is relative to the folder that holds the `pack.yml`. Pack names, in `dependencies` and in every message, are folders relative to the repository root.
 
-Budgets only shrink. `check` fails when a pack is over its budget. When budgets are under, a passing `check` prints one note with how many could drop; `health` shows each pack's headroom, and `check --json` lists each budget in `notes` with the number it can drop to. A note never fails `check`. `check --base <ref>` also fails when a budget is higher than the same pack's budget at that ref, or when a pack that had a budget there has none now. `max_files` is a budget here too: a pack's `max_files`, each folder entry of its map, and `packwerk.yml`'s `max_files` fail when raised or removed since the ref. ts-packwerk walks every pack that had a budget at the ref and finds where its files are now through git's rename detection. A new pack that holds most of the files of a pack gone since the ref is that pack moved, and keeps its budgets, so a move cannot raise or drop one unseen. A pack whose `pack.yml` is gone while its files remain, in another pack or in none, fails with each budget it had; a pack whose files are all gone passes. A new pack carved out of a pack that still exists starts with no budgets of its own to keep. A new pack with a budget fails when a pack with a budget disappeared with its files and the new pack's files have no history at the ref, since it may be that pack moved without git seeing the move; a pack that is plainly new passes. An `export * from` a package or a file ts-packwerk cannot read fails `max_public_names`, since its names cannot be counted. Neither budget can be recorded in `pack_todo.yml`; to pass, shrink the pack, or lower the budget to what `check` measures.
+Budgets only shrink. `check` fails when a pack is over its budget. A `door_budget` failure names the pack, the budget and the count, the public names added since the commit that last changed `max_public_names` when git can tell, and the two fixes: make a name private, or raise the budget. When budgets are under, a passing `check` prints one note with how many could drop; `health` shows each pack's headroom, and `check --json` lists each budget in `notes` with the number it can drop to. A note never fails `check`. `check --base <ref>` also fails when a budget is higher than the same pack's budget at that ref, or when a pack that had a budget there has none now. `max_files` is a budget here too: a pack's `max_files`, each folder entry of its map, and `packwerk.yml`'s `max_files` fail when raised or removed since the ref. ts-packwerk walks every pack that had a budget at the ref and finds where its files are now through git's rename detection. A new pack that holds most of the files of a pack gone since the ref is that pack moved, and keeps its budgets, so a move cannot raise or drop one unseen. A pack whose `pack.yml` is gone while its files remain, in another pack or in none, fails with each budget it had; a pack whose files are all gone passes. A new pack carved out of a pack that still exists starts with no budgets of its own to keep. A new pack with a budget fails when a pack with a budget disappeared with its files and the new pack's files have no history at the ref, since it may be that pack moved without git seeing the move; a pack that is plainly new passes. An `export * from` a package or a file ts-packwerk cannot read fails `max_public_names`, since its names cannot be counted. Neither budget can be recorded in `pack_todo.yml`; to pass, shrink the pack, or lower the budget to what `check` measures.
 
 A unit is one piece of work in one folder, such as a block. A file inside one unit folder may not import a file inside another unit folder of the same pack. Files outside every unit folder are shared, and any unit may import them. Unit folders may not nest: when one glob picks a folder inside another unit folder, as `["blocks/*", "blocks/*/*"]` would, ts-packwerk stops with a configuration error that names both globs.
 
@@ -459,6 +460,20 @@ imports up the order: 9, 0 of them value
 doors needed: model 255, layout 59, findings 14, history 46, intents 26, starts 6, media 12, redact 12
 ```
 
+A map with no `packs` moves files into packs that exist, as `move --map` would. `plan` then costs what would cross which door, in both directions: the names the moved files, tests included, read from the pack they leave, public apart from private with the file that holds each; the files of that pack that would read a moved file, which no door passes on; the names that leave its door and which packs read them; the door names no other pack reads after the move; and the types a pack that enforces them would need written. It ends with `move --map <file> --dry-run`. `--json` gives each list.
+
+```text
+2 files move into packs that exist: packages/core -> packages/app
+
+packages/app -> packages/core, through packages/core's doors: 3 names, 1 of them private
+  public: Shape, area
+  private, to make public or move too: sample from packages/core/src/testing/sample.ts, read by packages/core/src/score.test.ts
+packages/core -> packages/app: 1 file would read a moved file, which no door passes on
+  packages/core/src/rank.ts reads packages/core/src/score.ts
+names that leave packages/core's door: pictureScore
+  read from packages/app: packages/app/src/named.ts, packages/app/src/show.ts, which will import packages/app/src/score.ts
+```
+
 ## compare
 
 `compare <map> <map> [<map>]` plans each map and puts their totals side by side, one column per map: packs, files that move, the largest and smallest pack, imports across packs and up the order with the value ones apart, and door names in all and in the widest door. It ends with each map's lines per pack. Each map is named by its file name, with as many parent folders as it takes to tell two maps apart. `--json` gives the totals under the same names.
@@ -539,7 +554,30 @@ How to read the list:
 - An old path in a script or test that builds paths in code is a real reference ts-packwerk cannot rewrite: fix it by hand, then `git grep` the moved folder's old prefix, since a path joined from a folder and a name (`path.join("packages/doom/src", name)`) never shows the full path and is not listed.
 - A bare file name (`angle.ts`) is listed because it may name the moved file; when it names a different file of the same name, leave it.
 
-`move` reads the repository as it is, so it is safe to run again. If a write or a rename fails partway, it stops with one line and exit 2; run the same command again to finish, and the result matches an uninterrupted run. Once the files have moved, the same map moves nothing and says so. On a branch written before the move, it repairs the imports that still name the old paths: rebase onto the move, then run the same map.
+### Into another pack
+
+A file that moves from one pack into another pack that already exists keeps every import through a door. `move` never writes a path into another pack's private files, and never a relative path into another package.
+
+A pack's door is the file its `door:` entry writes, else its only public file; a `testing` interface has its own. A pack whose `public` lists several files and declares no `door:` has no door.
+
+- What the moved file reads from the pack it left, it imports through that pack's door, written the way the new pack's files already import that door (such as the package name), else by the package's `exports` path, else as a relative path inside one package. When the door is in another package and its `exports` reach no path to it, `move` refuses and says so. Imports that end at one door become one import. A moved test may use the `testing` interface for names only it holds.
+- A name the moved file needs that no door exports refuses the move, naming the import, the names, the file that holds them and the door to add them to: make them public there, or move that file too. `--expose` adds them, to the `door:` entry in `pack.yml` and its door file, or to a hand-written door, and prints each. A pack with no door has nowhere to add them, so `move` refuses even with `--expose` and names the file to make public. When that pack sets `enforce_public_types`, `move` and `plan` name the exports whose types must be written before `check` passes.
+- The names the moved file gave the old pack's door leave it: the `door:` entry and the door's line go, and `move` prints the names. A reader in the new pack imports the moved file instead; `x.name` read off `import * as x` becomes `name` with its own import. A reader in any other pack needs the new pack's door to export the name: `move` refuses and names that door, and `--expose` adds it there and points the reader at it.
+- A file of another pack that imports the moved file by path would reach into the new pack's private files, so `move` refuses: move that file too, leave the moved file where it is, or let `--expose` make what it reads public in the new pack's door.
+- When the new pack has no door, a moved file another pack reads is made public where it lands instead: `--expose` adds it to the new pack's `public` list, keeping the list's layout, and readers import it by its new path. Nothing is re-exported from an unrelated public file.
+- Into a pack nested inside the one it leaves, the parent's door keeps every name: its line now re-exports from the nested pack's door, its `door:` entry moves the names under that door, and `--expose` adds them to the nested door. Readers in other packs keep importing the parent's door. A nested pack never imports its parent, so a moved file that reads a file staying in the parent refuses the move and names that file: move it too, or leave the moved file.
+- What the moved file read through the new pack's door, it now imports from the files behind it, and `move` names the door names no other pack reads after the move, for `shrink`.
+- Left behind also lists each file that names a name that left the door, such as a test that lists a door's names, and every read of the door's whole namespace, `keys(ns)` or `"name" in ns` alike: it errs toward listing too much. Lines `move` itself adds, such as a new `public` entry, are not listed.
+- Before it writes, `move` says what the move costs. With `--expose`, a door pushed over `max_public_names` or an import up a layer refuses the move, naming the pack and the numbers or the layers; `--allow-violations` writes it anyway, prints the same lines, and leaves `check` to report them. Without `--expose`, an import up a layer is printed and the move goes ahead. An import of a workspace package that the importing package's `package.json` does not list is printed, and the move goes ahead.
+- A line `--expose` adds to a door ends its import the way that door already does, else the way most relative imports in its pack do: `.js`, `.ts` or none.
+
+A pack with `enforce_privacy: false` is reached by path inside one package, as before: the moved file's relative imports are rewritten to keep naming the same files. A file it reads in another package it reaches through that package's door.
+
+Whatever the packs, before it writes `move` checks every relative import it reads in a file it rewrites or moves: each must reach, after the move, the same file it reached before. One that would reach a different file, such as `./score` finding a moved `score.ts` before `score/index.ts`, refuses the move and names the import and both files. A relative path `move` writes never crosses into another package.
+
+`move` reads the repository as it is, so it is safe to run again. Before it writes, it records every write it is about to make in `ts-packwerk-move.json` in the git folder (`.ts-packwerk-move.json` at the root outside git), and removes the record when it is done. If a write or a rename fails partway, it stops with one line and exit 2; run the same command again: it finishes the recorded writes, whichever one stopped it, and the result matches an uninterrupted run. Until then another move refuses and names the command to rerun. The record also holds what each file held when the move was planned. When one has changed since, by hand or by a checkout, the rerun writes nothing and names each changed file, since finishing would overwrite it: undo those edits and run it again, or delete the record it names to keep them and finish by hand. Of two moves started at once, only one writes; the other refuses and writes nothing. A record `move` cannot read refuses every move until it is deleted. Once the files have moved, the same map moves nothing and says so. On a branch written before the move, it repairs the imports that still name the old paths: rebase onto the move, then run the same map.
+
+`--dry-run` prints each edit at the path its file will have after the move.
 
 ## split
 

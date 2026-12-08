@@ -10,8 +10,13 @@ afterEach(() => repo.remove())
 
 const git = (...args: string[]) => execFileSync("git", ["-C", repo.root, ...args], { encoding: "utf8" })
 
+const openKit = {
+  "apps/web/src/kit/pack.yml": "layer: platform\npublic: [index.ts, theme.ts]\nenforce_privacy: false\n",
+  "apps/web/src/pack.yml": `${app["apps/web/src/pack.yml"]}enforce_privacy: false\n`,
+}
+
 const open = (extra: Record<string, string> = {}, tracked = true) => {
-  repo = makeRepo({ ...app, ...extra })
+  repo = makeRepo({ ...app, ...openKit, ...extra })
   repo.link("apps/web/node_modules/@acme/core", "packages/core")
   if (!tracked) return
   git("init", "-q")
@@ -406,8 +411,10 @@ describe("move", () => {
       const stopped = await run("move", "--map", writeMap(map))
       free()
       expect(stopped.code).toBe(2)
-      expect(stopped.out.split("\n")).toHaveLength(1)
-      expect(stopped.out).toContain("run the same command again to finish")
+      expect(stopped.out.split("\n")).toEqual([
+        "move  apps/web/src/editor/editor.ts:2 would import apps/web/src (layer app), above apps/web/src/editor (layer feature); leave apps/web/src/kit/theme.ts in apps/web/src/kit",
+        expect.stringContaining("run the same command again to finish"),
+      ])
       expect(tree()).not.toEqual({ ...before, "move.json": JSON.stringify(map) })
       expect((await run("move", "--map", writeMap(map))).code).toBe(0)
       expect(tree()).toEqual(clean)
