@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.2
+
+Fixes from a move of one function and its test into another pack that already used it, and from the review of that fix. Each item changes what 0.2.1 did.
+
+- `move` into a pack that exists goes through doors and never writes a path into another pack's private files. What the moved file reads from the pack it left, it imports through that pack's door, by the specifier the new pack already uses for it, else the package's `exports` path; imports that end at one door merge. A name no door exports refuses the move with the import, the names, the file that holds them and the door to add them to; `--expose` adds them to the `door:` entry or the hand-written door, and names the exports whose types a pack with `enforce_public_types` needs written.
+- A pack's door is its `door:` file, else its only public file. A pack that lists several public files and declares no door has none: a moved file other packs read is added to its `public` list at its new path (`--expose`), and a name that would need a door there refuses the move even with `--expose`.
+- The moved file's names leave the old pack's door, entry and line both, instead of the door importing the new pack. Readers follow: in the new pack they import the moved file, `x.name` off a namespace included; in another pack they need the new pack's door, which `--expose` fills. A file that imported the moved file by path from another pack refuses the move. What the moved file read through the new pack's door it imports from the files behind it, and `move` names the door names no other pack reads any more.
+- Into a pack nested inside the one it leaves, the parent's door keeps the names, re-exported from the nested door, and readers in other packs keep the parent's door. A moved file that would import its new pack's parent refuses the move and names the file to move with it.
+- `move` never writes a relative path into another package. A door in another package that its `exports` do not reach refuses the move.
+- With `enforce_privacy: false` on the pack a file leaves, the moved file's relative imports are rewritten as in 0.2.1 inside one package; across packages they go through the door.
+- Before it writes, `move` checks that every relative import it reads still reaches the same file after the move, and refuses one that would reach a different file of the same name.
+- A move that stops partway, at any write, finishes when run again: `move` records its writes in `ts-packwerk-move.json` in the git folder first, a rerun completes them, and another move refuses until then. The record holds what each file held when the move was planned, and a rerun refuses and names each file changed since, instead of overwriting the edit. Of two moves started at once only one writes, and a record that cannot be read refuses.
+- `--expose` refuses to push a door over `max_public_names` or to import up a layer; `--allow-violations` writes it anyway. Without `--expose` an import up a layer is printed. A workspace package the importer's `package.json` does not list is printed.
+- `--expose` writes a door's new import in the style of that door, else of its pack: `.js`, `.ts` or none.
+- `move`'s left behind list names the files that name a name that left a door, such as a test that lists a door's names, and every read of that door's whole namespace, including one passed whole to a function. It leaves out lines the move itself adds, such as a new `public` entry.
+- `--dry-run` names each edited file by its path after the move.
+- `plan --map` with no `packs` costs a move into packs that exist: the names that would cross which door in both directions, public apart from private, the files that would read a moved file by path, the names that leave a door and who reads them, whole-namespace readers included. `--json` gives each list.
+- `door_budget` names the pack, the budget, the count, the names added since `max_public_names` last changed when git can tell, and both fixes: make a name private, or raise the budget.
+
 ## 0.2.1
 
 Fixes from the first adoption of 0.2.0 in a large project.

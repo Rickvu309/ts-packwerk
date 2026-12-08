@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process"
-import { existsSync, globSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, type BigIntStats } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, globSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from "node:fs"
 import path from "node:path"
 import YAML from "yaml"
+import { crossDoors, type Crossings } from "./cross.ts"
 import { configFile, manifestFile, posix, readConfig, readPack, skipDirectory } from "./manifests.ts"
 import { lineStarts, position } from "./positions.ts"
 import { forgetStrings, stringsCached, warmStrings } from "./strings.ts"
-import { openSetup, todoFile } from "./workspace.ts"
+import { isPublic, openSetup, openWorkspace, packageRootOf, packOf, todoFile } from "./workspace.ts"
 
 export type MoveMap = {
   readonly files: Readonly<Record<string, string>>
@@ -19,7 +21,7 @@ type Step = Pair & { readonly git: boolean }
 
 export type LeftBehind = { readonly file: string; readonly line: number; readonly note: string }
 
-type Change = { readonly file: string; readonly line: number; readonly before: string; readonly after: string }
+type Change = { readonly file: string; readonly at: string; readonly line: number; readonly before: string; readonly after: string }
 
 type Alias = { readonly prefix: string; readonly directory: string }
 
@@ -29,9 +31,13 @@ export type MovePlan = {
   readonly references: readonly Change[]
   readonly cited: readonly Change[]
   readonly texts: ReadonlyMap<string, string>
+  readonly befores: ReadonlyMap<string, string>
   readonly leftBehind: readonly LeftBehind[]
   readonly problems: readonly string[]
+  readonly crossed?: Crossings
 }
+
+export type MoveOptions = { readonly expose?: boolean; readonly allowViolations?: boolean; readonly command?: string }
 
 type Node = { readonly type?: unknown; readonly [key: string]: unknown }
 
@@ -212,7 +218,7 @@ export const forgetTexts = (): void => {
   forgetStrings()
 }
 
-export const planMove = async (given: string, map: MoveMap): Promise<MovePlan> => {
+export const planMove = async (given: string, map: MoveMap, options: MoveOptions = {}): Promise<MovePlan> => {
   const setup = openSetup(given)
   const root = setup.root
   const problems: string[] = []
@@ -286,7 +292,7 @@ export const planMove = async (given: string, map: MoveMap): Promise<MovePlan> =
     for (const folder of pairs)
       if (folder.folder && folder !== pair && within(pair.to, folder.from) && pair.to !== folder.from)
         problems.push(`${pair.to} lies inside ${folder.from}, which moves to ${folder.to}; name its path under ${folder.to}`)
-  const empty = { root, moves: [], references: [], cited: [], texts: new Map(), leftBehind: [] }
+  const empty = { root, moves: [], references: [], cited: [], texts: new Map(), befores: new Map(), leftBehind: [] }
   if (problems.length > 0) return { ...empty, problems }
 
   const ordered = [...pairs]
@@ -323,6 +329,13 @@ export const planMove = async (given: string, map: MoveMap): Promise<MovePlan> =
   }))
   if (problems.length > 0) return { ...empty, problems }
 
+  const crossesPacks = pairs.some((pair) => packOf(setup.packs, pair.from)?.name !== packOf(setup.packs, pair.to)?.name)
+  const crossed = crossesPacks
+    ? crossDoors(await openWorkspace(root), finalOf, { expose: options.expose === true, words: true, allowViolations: options.allowViolations === true })
+    : undefined
+  if (crossed !== undefined && crossed.problems.length > 0) return { ...empty, problems: [...crossed.problems] }
+  const crossing = new Map((crossed?.moved ?? []).map((item) => [item.from, item]))
+
   const tokens = new Set(
     pairs.flatMap((pair) =>
       [pair.from, pair.to].map((entry) =>
@@ -331,11 +344,13 @@ export const planMove = async (given: string, map: MoveMap): Promise<MovePlan> =
     ),
   )
   const texts = new Map<string, string>()
+  const originals = new Map<string, string>()
   const textOf = (file: string) => {
     const known = texts.get(file)
     if (known !== undefined) return known
     const text = readText(path.join(root, file), stats.get(file))
     texts.set(file, text)
+    originals.set(file, text)
     return text
   }
   const tokenPattern = anyOf([...tokens])
@@ -431,18 +446,59 @@ export const planMove = async (given: string, map: MoveMap): Promise<MovePlan> =
     return rendered === spec ? undefined : rendered
   }
 
+  const before = new Set(listed)
+  const after = new Set(listed.map(finalOf))
+  const packageOf = (file: string) => packageRootOf(setup.allPackageRoots, file)
+  const keeps = (file: string, line: number, spec: string, next: string | undefined) => {
+    const target = targetOf(file, spec)
+    if (target === undefined || resolveIn(before, file, spec) !== target) return
+    const written = next ?? spec
+    const expected = finalOf(target)
+    const reached = resolveIn(after, finalOf(file), written)
+    if (reached !== undefined && reached !== expected) {
+      const plain = relativeSpec(finalOf(file), expected)
+      const suggested = /\.[cm]?jsx?$/.test(written) ? `${stem(plain)}${/\.[cm]?jsx?$/.exec(written)?.[0] ?? ""}` : extension.test(written) ? plain : stem(plain)
+      problems.push(
+        `${file}:${String(line)} "${written}" would reach ${reached} after the move instead of ${expected}; name that file plainly, such as "${suggested}", then run the same move`,
+      )
+      return
+    }
+    if (next !== undefined && isRelative(next) && packageOf(finalOf(file)) !== packageOf(expected) && packageOf(file) === packageOf(target))
+      problems.push(
+        `${file}:${String(line)} would reach ${expected}, in another package, by the relative path "${next}"; import it by that package's name, or leave ${target} where it is`,
+      )
+  }
   const references: Change[] = []
   for (const { file, source, found } of parsed) {
     const edits: { start: number; end: number; text: string }[] = []
     const starts = lineStarts(source)
+    const moved = crossing.get(file)
     for (const item of found) {
+      if (crossed?.taken.has(`${file}\n${String(item.start)}`) === true) continue
       const line = position(starts, item.start).line
+      if (moved !== undefined && item.kind === "module") {
+        const target = targetOf(file, item.value)
+        const owner = target === undefined ? undefined : packOf(setup.packs, target)
+        if (target !== undefined && owner !== undefined && owner.enforcePrivacy && finalOf(target) === target && owner.name !== moved.target && !isPublic(owner, target))
+          leftBehind.push({ file: finalOf(file), line, note: `${item.value} reaches ${target}, private to ${owner.name}; point it at a door by hand` })
+      }
       const next = item.kind === "module" ? rewriteModule(file, item.value, line) : rewritePath(file, item.value)
+      if (item.kind === "module" && isRelative(item.value)) keeps(file, line, item.value, next)
       if (next === undefined) continue
       edits.push({ start: item.start, end: item.end, text: next })
-      references.push({ file, line, before: item.value, after: next })
+      references.push({ file, at: finalOf(file), line, before: item.value, after: next })
     }
-    texts.set(file, edited(source, edits))
+    texts.set(file, edited(source, [...edits, ...(crossed?.edits.get(file) ?? [])]))
+  }
+  const doorChanges: Change[] = []
+  for (const [file, list] of crossed?.edits ?? []) {
+    if (list.length === 0) continue
+    const source = readFileSync(path.join(root, file), "utf8")
+    if (!originals.has(file)) originals.set(file, source)
+    if (!parsed.some((item) => item.file === file)) texts.set(file, edited(source, list))
+    const starts = lineStarts(source)
+    for (const edit of list)
+      references.push({ file, at: finalOf(file), line: position(starts, Math.min(edit.start, source.length)).line, before: source.slice(edit.start, edit.end).trim(), after: edit.text.trim() })
   }
 
   const rewriteRelative = (file: string, value: string): string | undefined => {
@@ -477,9 +533,16 @@ export const planMove = async (given: string, map: MoveMap): Promise<MovePlan> =
       if (next === undefined) continue
       const start = match.index + match[0].indexOf(value)
       edits.push({ start, end: start + value.length, text: next })
-      references.push({ file, line: position(starts, start).line, before: value, after: next })
+      references.push({ file, at: finalOf(file), line: position(starts, start).line, before: value, after: next })
     }
     texts.set(file, edited(source, edits))
+  }
+  for (const [file, change] of crossed?.manifests ?? []) {
+    const before = textOf(file)
+    const after = change(before)
+    if (after === before) continue
+    texts.set(file, after)
+    doorChanges.push({ file, at: finalOf(file), line: 1, before: "door", after: "door" })
   }
   const packConfig = readConfig(root, [])
   for (const file of listed.filter((entry) => basename(entry) === manifestFile)) {
@@ -520,7 +583,7 @@ export const planMove = async (given: string, map: MoveMap): Promise<MovePlan> =
     const starts = lineStarts(source)
     const text = source.replace(oldPaths, (match: string, _old: string, offset: number) => {
       const after = olds.get(match) ?? match
-      cited.push({ file, line: position(starts, offset).line, before: match, after })
+      cited.push({ file, at: finalOf(file), line: position(starts, offset).line, before: match, after })
       return after
     })
     texts.set(file, text)
@@ -566,10 +629,13 @@ export const planMove = async (given: string, map: MoveMap): Promise<MovePlan> =
       ),
     ],
   ]
+  const added = new Set([...(crossed?.manifests.keys() ?? []), ...(crossed?.edits.keys() ?? [])])
   for (const file of listed) {
     const text = textOf(file)
     if (text.includes("\0") || checks.every(([, pattern]) => named(pattern, text) === undefined)) continue
+    const original = added.has(file) ? new Set(readFileSync(path.join(root, file), "utf8").split("\n").map((line) => line.trim())) : undefined
     text.split("\n").forEach((content, index) => {
+      if (original !== undefined && !original.has(content.trim())) return
       for (const [what, pattern] of checks) {
         const found = named(pattern, content)
         if (found === undefined) continue
@@ -583,9 +649,35 @@ export const planMove = async (given: string, map: MoveMap): Promise<MovePlan> =
     })
   }
 
-  const changed = new Set([...references, ...cited].map((item) => item.file))
+  for (const note of crossed?.notes ?? []) leftBehind.push({ file: finalOf(note.file), line: note.line, note: note.note })
+  if (problems.length > 0) return { ...empty, problems: [...new Set(problems)] }
+  const changed = new Set([...references, ...cited, ...doorChanges].map((item) => item.file))
   const writes = new Map([...texts].filter(([file]) => changed.has(file)))
-  return { root, moves, references, cited, texts: writes, leftBehind, problems }
+  const befores = new Map([...writes.keys()].flatMap((file) => {
+    const original = originals.get(file)
+    return original === undefined ? [] : [[file, original] as const]
+  }))
+  return { root, moves, references, cited, texts: writes, befores, leftBehind, problems, ...(crossed === undefined ? {} : { crossed }) }
+}
+
+const tried: Readonly<Record<string, readonly string[]>> = {
+  ".js": [".ts", ".tsx", ".js", ".jsx"],
+  ".jsx": [".tsx", ".jsx"],
+  ".mjs": [".mts", ".mjs"],
+  ".cjs": [".cts", ".cjs"],
+}
+
+const resolveIn = (files: ReadonlySet<string>, from: string, spec: string): string | undefined => {
+  const base = joined(dirname(from), spec.split("?")[0] ?? spec)
+  const ending = /\.[cm]?jsx?$/.exec(base)?.[0]
+  const mapped = ending === undefined ? [] : (tried[ending] ?? []).map((item) => base.slice(0, -ending.length) + item)
+  const candidates = [
+    ...mapped,
+    base,
+    ...[".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".json"].map((item) => base + item),
+    ...[".ts", ".tsx", ".d.ts", ".js", ".jsx"].map((item) => `${base}/index${item}`),
+  ]
+  return candidates.find((item) => files.has(item))
 }
 
 const edited = (source: string, edits: readonly { start: number; end: number; text: string }[]): string => {
@@ -622,25 +714,40 @@ const gitMove = (root: string, pairs: readonly Step[]): void => {
   for (const pair of pairs) gitMove(root, [pair])
 }
 
-export const applyMove = (plan: MovePlan): void => {
+type Writes = { readonly root: string; readonly texts: ReadonlyMap<string, string>; readonly moves: readonly Step[] }
+
+const landedAt = (moves: readonly Step[], file: string): string => {
+  for (const pair of moves) {
+    if (!pair.folder && pair.from === file) return pair.to
+    if (pair.folder && file.startsWith(`${pair.from}/`)) return pair.to + file.slice(pair.from.length)
+  }
+  return file
+}
+
+export const applyMove = (plan: Writes, step: (what: string) => void = () => undefined): void => {
   for (const [file, text] of plan.texts) {
-    readTexts.delete(path.join(plan.root, file))
+    const at = existsSync(path.join(plan.root, file)) ? file : landedAt(plan.moves, file)
+    readTexts.delete(path.join(plan.root, at))
     try {
-      writeFileSync(path.join(plan.root, file), text)
+      if (existsSync(path.join(plan.root, at)) && readFileSync(path.join(plan.root, at), "utf8") === text) continue
+      step(`write ${at}`)
+      writeFileSync(path.join(plan.root, at), text)
     } catch (error) {
-      throw new Error(`stopped writing ${file}: ${reason(error)}`, { cause: error })
+      throw new Error(`stopped writing ${at}: ${reason(error)}`, { cause: error })
     }
   }
   let batch: Step[] = []
   for (const pair of plan.moves) {
     readTexts.delete(path.join(plan.root, pair.from))
     readTexts.delete(path.join(plan.root, pair.to))
+    if (!existsSync(path.join(plan.root, pair.from)) && existsSync(path.join(plan.root, pair.to))) continue
     const last = batch.at(-1)
     if (last !== undefined && !(batchable(pair) && dirname(pair.to) === dirname(last.to))) {
       gitMove(plan.root, batch)
       batch = []
     }
     try {
+      step(`move ${pair.from} -> ${pair.to}`)
       mkdirSync(path.dirname(path.join(plan.root, pair.to)), { recursive: true })
       if (batchable(pair)) batch.push(pair)
       else if (pair.git) execFileSync("git", ["-C", plan.root, "mv", pair.from, pair.to], { stdio: ["ignore", "ignore", "pipe"] })
@@ -667,6 +774,23 @@ export const leftBehindText = (items: readonly LeftBehind[]): string[] => {
   ]
 }
 
+const crossedText = (crossed: Crossings | undefined, dryRun: boolean): string[] =>
+  crossed === undefined
+    ? []
+    : [
+        ...crossed.leaving.map(
+          (item) => `${item.pack}'s door ${dryRun ? "would no longer export" : "no longer exports"} ${item.names.join(", ")}, which moved to ${item.to}`,
+        ),
+        ...crossed.exposed.map((item) => `${dryRun ? "would make" : "made"} public in ${item.door}: ${item.names.join(", ")}`),
+        ...crossed.madePublic.map((item) => `${dryRun ? "would make" : "made"} public in ${item.pack}: ${item.files.join(", ")}`),
+        ...crossed.untyped.map(
+          (item) => `${item.pack} enforces written types on its public names; write the types of ${item.names.join(", ")} in ${item.file}, then run ts-packwerk check`,
+        ),
+        ...crossed.shrinkable.map(
+          (item) => `${item.pack}'s door exports ${item.names.join(", ")}, which no other pack reads after the move; to remove ${item.names.length === 1 ? "it" : "them"}, run ts-packwerk shrink ${item.pack}`,
+        ),
+      ]
+
 const count = (amount: number, word: string): string => `${String(amount)} ${word}${amount === 1 ? "" : "s"}`
 
 export const readMoveMap = (text: string): MoveMap => {
@@ -680,15 +804,111 @@ export const readMoveMap = (text: string): MoveMap => {
   return isNode(raw) ? { files: entries(raw.files), folders: entries(raw.folders) } : { files: {}, folders: {} }
 }
 
+type Journal = {
+  readonly key: string
+  readonly what: string
+  readonly command: string
+  readonly texts: readonly (readonly [string, string])[]
+  readonly befores: readonly (readonly [string, string])[]
+  readonly moves: readonly Step[]
+  readonly lines: readonly string[]
+}
+
+const journalOf = (root: string): string => {
+  try {
+    const found = execFileSync("git", ["-C", root, "rev-parse", "--git-path", "ts-packwerk-move.json"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim()
+    return path.resolve(root, found)
+  } catch {
+    return path.join(root, ".ts-packwerk-move.json")
+  }
+}
+
+const readJournal = (file: string): Journal | "unreadable" | undefined => {
+  if (!existsSync(file)) return undefined
+  try {
+    const held: unknown = JSON.parse(readFileSync(file, "utf8"))
+    return isNode(held) && typeof held.key === "string" && Array.isArray(held.texts) && Array.isArray(held.befores) && Array.isArray(held.moves) && Array.isArray(held.lines)
+      ? (held as Journal)
+      : "unreadable"
+  } catch {
+    return "unreadable"
+  }
+}
+
+const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex")
+
+const changedSince = (root: string, texts: readonly (readonly [string, string])[], befores: ReadonlyMap<string, string>, moves: readonly Step[]): string[] => {
+  const changed: string[] = []
+  for (const [file, text] of texts) {
+    const at = existsSync(path.join(root, file)) ? file : landedAt(moves, file)
+    const now = existsSync(path.join(root, at)) ? hashOf(readFileSync(path.join(root, at), "utf8")) : undefined
+    if (now === undefined || (now !== befores.get(file) && now !== hashOf(text))) changed.push(at)
+  }
+  for (const pair of moves)
+    if (!pair.folder && existsSync(path.join(root, pair.from)) && existsSync(path.join(root, pair.to))) changed.push(pair.to)
+  return changed
+}
+
+const keyOf = (map: MoveMap, options: MoveOptions): string =>
+  JSON.stringify({
+    files: Object.entries(map.files).sort(),
+    folders: Object.entries(map.folders).sort(),
+    expose: options.expose === true,
+  })
+
+const whatOf = (map: MoveMap, options: MoveOptions): string => {
+  const entries = [...Object.entries(map.files), ...Object.entries(map.folders)]
+  const [first] = entries
+  const named = first === undefined ? "nothing" : `${first[0]} -> ${first[1]}${entries.length > 1 ? ` and ${count(entries.length - 1, "more entry")}` : ""}`
+  return `${named}${options.expose === true ? " with --expose" : ""}`
+}
+
 export const move = async (
   root: string,
   map: MoveMap,
   dryRun: boolean,
-  io: { readonly out: (line: string) => void; readonly err: (line: string) => void },
+  io: { readonly out: (line: string) => void; readonly err: (line: string) => void; readonly step?: (what: string) => void },
+  options: MoveOptions = {},
 ): Promise<number> => {
+  const journal = journalOf(root)
+  const held = readJournal(journal)
+  const step = io.step ?? (() => undefined)
+  if (held === "unreadable") {
+    io.err(`move  ${journal} holds no move record ts-packwerk can read; if no move is running, delete it and run the move again`)
+    return 2
+  }
+  if (held !== undefined) {
+    if (held.key !== keyOf(map, options)) {
+      io.err(`move  a move of ${held.what} stopped partway; run it again to finish it first: ${held.command}`)
+      return 2
+    }
+    const changed = changedSince(root, held.texts, new Map(held.befores), held.moves)
+    if (changed.length > 0) {
+      for (const file of changed) io.err(`move  ${file} changed since the move planned its writes`)
+      io.err(`move  a rerun would overwrite those edits, so it wrote nothing; to finish the move, undo them and run it again; to keep them, delete ${journal} and finish the move by hand`)
+      return 2
+    }
+    if (dryRun) {
+      io.out(`would finish a move that stopped partway: ${count(held.texts.length, "file")} to write and ${count(held.moves.length, "path")} to move, as planned before it stopped`)
+      return 0
+    }
+    try {
+      applyMove({ root, texts: new Map(held.texts), moves: held.moves }, step)
+      step("remove the journal")
+      rmSync(journal, { force: true })
+    } catch (error) {
+      io.err(`move  ${error instanceof Error ? error.message : String(error)}; run the same command again to finish`)
+      return 2
+    }
+    for (const line of held.lines) io.out(line)
+    return 0
+  }
   let plan: MovePlan
   try {
-    plan = await planMove(root, map)
+    plan = await planMove(root, map, options)
   } catch (error) {
     io.err(`move  ${reason(error)}`)
     return 2
@@ -697,28 +917,69 @@ export const move = async (
     for (const problem of plan.problems) io.err(`move  ${problem}`)
     return 2
   }
+  for (const warning of plan.crossed?.warnings ?? []) io.out(`move  ${warning}`)
+  const files = plan.moves.filter((pair) => !pair.folder).length
+  const folders = plan.moves.length - files
+  const rewrites = `${count(plan.references.length, "reference")} and ${count(plan.cited.length, "cited path")} in ${count(plan.texts.size, "file")}`
+  const lines = [
+    ...leftBehindText(plan.leftBehind),
+    ...crossedText(plan.crossed, dryRun),
+    plan.moves.length === 0 && plan.texts.size === 0
+      ? "nothing to move; every reference already names the new paths"
+      : plan.moves.length === 0
+        ? `nothing to move; ${dryRun ? "would repair" : "repaired"} ${rewrites}`
+        : `${dryRun ? "would move" : "moved"} ${count(files, "file")} and ${count(folders, "folder")}; ${dryRun ? "would rewrite" : "rewrote"} ${rewrites}`,
+  ]
   if (dryRun) {
     for (const pair of plan.moves) io.out(`move  ${pair.from} -> ${pair.to}`)
-    for (const item of plan.references) io.out(`${item.file}:${String(item.line)}  "${item.before}" -> "${item.after}"`)
-    for (const item of plan.cited) io.out(`${item.file}:${String(item.line)}  cited ${item.before} -> ${item.after}`)
-  } else {
+    for (const item of plan.references) io.out(`${item.at}:${String(item.line)}  "${item.before}" -> "${item.after}"`)
+    for (const item of plan.cited) io.out(`${item.at}:${String(item.line)}  cited ${item.before} -> ${item.after}`)
+    for (const item of plan.crossed?.manifestNotes ?? []) io.out(`${item.file}  ${item.note}`)
+  } else if (plan.moves.length > 0 || plan.texts.size > 0) {
+    const record: Journal = {
+      key: keyOf(map, options),
+      what: whatOf(map, options),
+      command:
+        options.command ??
+        `ts-packwerk move ${[...Object.entries(map.files), ...Object.entries(map.folders)].map(([from, to]) => `${from} ${to}`).join(" ")}${options.expose === true ? " --expose" : ""}`,
+      texts: [...plan.texts],
+      befores: [...plan.befores].map(([file, text]) => [file, hashOf(text)] as const),
+      moves: plan.moves,
+      lines,
+    }
+    const draft = `${journal}.${String(process.pid)}.tmp`
     try {
-      applyMove(plan)
+      step("write the journal")
+      mkdirSync(path.dirname(journal), { recursive: true })
+      writeFileSync(draft, JSON.stringify(record))
+      linkSync(draft, journal)
+    } catch (error) {
+      const taken = error instanceof Error && "code" in error && error.code === "EEXIST"
+      io.err(
+        taken
+          ? `move  another move started while this one planned, so it wrote nothing; run it again once that one ends`
+          : `move  stopped before writing anything: ${error instanceof Error ? error.message : String(error)}; run the same command again`,
+      )
+      return 2
+    } finally {
+      rmSync(draft, { force: true })
+    }
+    const changed = changedSince(root, record.texts, new Map(record.befores), plan.moves)
+    if (changed.length > 0) {
+      rmSync(journal, { force: true })
+      for (const file of changed) io.err(`move  ${file} changed since the move planned its writes`)
+      io.err("move  something else wrote these files while the move planned, so it wrote nothing; run it again")
+      return 2
+    }
+    try {
+      applyMove(plan, step)
+      step("remove the journal")
+      rmSync(journal, { force: true })
     } catch (error) {
       io.err(`move  ${error instanceof Error ? error.message : String(error)}; run the same command again to finish`)
       return 2
     }
   }
-  for (const line of leftBehindText(plan.leftBehind)) io.out(line)
-  const files = plan.moves.filter((pair) => !pair.folder).length
-  const folders = plan.moves.length - files
-  const rewrites = `${count(plan.references.length, "reference")} and ${count(plan.cited.length, "cited path")} in ${count(plan.texts.size, "file")}`
-  if (plan.moves.length === 0 && plan.texts.size === 0)
-    io.out("nothing to move; every reference already names the new paths")
-  else if (plan.moves.length === 0) io.out(`nothing to move; ${dryRun ? "would repair" : "repaired"} ${rewrites}`)
-  else
-    io.out(
-      `${dryRun ? "would move" : "moved"} ${count(files, "file")} and ${count(folders, "folder")}; ${dryRun ? "would rewrite" : "rewrote"} ${rewrites}`,
-    )
+  for (const line of lines) io.out(line)
   return 0
 }
