@@ -52,7 +52,7 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b",
-    "test": "vitest run src",
+    "test": "vitest run src --testTimeout=30000",
     "prepack": "rm -rf dist && tsc -p tsconfig.release.json"
   },
   "dependencies": {

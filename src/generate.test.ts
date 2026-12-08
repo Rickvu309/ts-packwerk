@@ -255,7 +255,7 @@ describe("generate lists", () => {
     expect(read("taste/blocks/data-chart/list.ts")).toBe('import bar from "./bar/block.js"\n\nexport const dataChart = [bar]\n')
   })
 
-  it("fails check when a new item file arrives, and generate brings the list current", { timeout: 30_000 }, async () => {
+  it("fails check when a new item file arrives, and generate brings the list current", async () => {
     repo = makeRepo(blocks)
     await run("generate")
     repo.write("taste/blocks/show/chart/block.ts", "export const chart = 1\n")

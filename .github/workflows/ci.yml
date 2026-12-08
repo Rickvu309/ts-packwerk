@@ -18,5 +18,5 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npx tsc -b
-      - run: npx vitest run src
+      - run: npm test
       - run: npm pack --dry-run
