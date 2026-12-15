@@ -6,6 +6,7 @@ import YAML, { isMap, isScalar, isSeq } from "yaml"
 import { door, publicNames, type DoorName } from "./door.ts"
 import { exportWalker } from "./exports.ts"
 import { holdsCode, planGenerated, writeGenerated } from "./generate.ts"
+import { advisedLimit } from "./headroom.ts"
 import type { DoorSource } from "./generated-manifest.ts"
 import { manifestFile } from "./manifests.ts"
 import { namesRead } from "./names.ts"
@@ -221,8 +222,10 @@ export const shrink = (workspace: Workspace, pack: Pack, dryRun: boolean): Shrun
     ),
   )
   const count = publicNames(walker, pack).names.size - order.filter((name) => !left.has(name)).length
+  const headroom = workspace.config.budgetHeadroom
+  const next = headroom === undefined || count === 0 ? count : advisedLimit("max_public_names", count, headroom)
   const budget =
-    order.length > 0 && pack.maxPublicNames !== undefined && count < pack.maxPublicNames ? { from: pack.maxPublicNames, to: count } : null
+    order.length > 0 && pack.maxPublicNames !== undefined && next < pack.maxPublicNames ? { from: pack.maxPublicNames, to: next } : null
   const rooted = (key: string): string => (pack.name === "." ? key : `${pack.name}/${key}`)
   if (order.length > 0) {
     const before = readFileSync(path.join(root, manifest), "utf8")

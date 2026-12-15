@@ -473,7 +473,7 @@ const runCommand = async (argv: readonly string[], io: Io): Promise<number> => {
     todos.set("", homes)
   }
   const verdict = judge(found, todos)
-  const notes = [...budgetNotes(measured), ...folderNotes(workspace)]
+  const notes = [...budgetNotes(measured, workspace.config.budgetHeadroom), ...folderNotes(workspace)]
   if (command === "update-todo") {
     const recorded = all ? found : verdict.listed
     const written = writeTodos(root, workspace.packs, recorded.filter((item) => item.rule !== "home"))

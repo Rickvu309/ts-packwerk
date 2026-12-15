@@ -1,4 +1,5 @@
 import path from "node:path"
+import { advisedLimit, driftWords } from "./headroom.ts"
 import { manifestFile, type Pack } from "./manifests.ts"
 import type { Finding } from "./rules.ts"
 import { matcherOf } from "./placeholders.ts"
@@ -8,7 +9,9 @@ import { packOf, todoFile } from "./workspace.ts"
 
 type Packs = { readonly root: string; readonly packs: readonly Pack[] }
 
-type Sized = Packs & { readonly config: { readonly maxFiles: number | undefined } }
+type Sized = Packs & {
+  readonly config: { readonly maxFiles: number | undefined; readonly budgetHeadroom: number | undefined }
+}
 
 export type Candidate = { readonly path: string; readonly pack: string; readonly entry: string }
 
@@ -218,7 +221,14 @@ export const layoutFindings = (space: Packs): Finding[] => {
   return laid.flatMap((pack) => packLayoutFindings(space, pack, held.get(pack) ?? []))
 }
 
-type Folder = { readonly folder: string; readonly pack: Pack | undefined; readonly count: number; readonly limit: number; readonly named: boolean }
+type Folder = {
+  readonly folder: string
+  readonly pack: Pack | undefined
+  readonly count: number
+  readonly limit: number
+  readonly local: string
+  readonly named: boolean
+}
 
 export const filesPerFolder = (root: string): Map<string, number> => {
   const counts = new Map<string, number>()
@@ -238,29 +248,55 @@ const folders = (space: Sized): Folder[] => {
     const local = pack === undefined || folder === pack.name ? "." : inside(pack, folder)
     const named = limits instanceof Map ? limits.get(local) : undefined
     const limit = named ?? (typeof limits === "number" ? limits : space.config.maxFiles)
-    return limit === undefined ? [] : [{ folder, pack, count, limit, named: named !== undefined }]
+    return limit === undefined ? [] : [{ folder, pack, count, limit, local, named: named !== undefined }]
   })
 }
 
 const files = (count: number): string => `${String(count)} ${count === 1 ? "file" : "files"}`
 
 export const folderFindings = (space: Sized): Finding[] =>
-  folders(space).flatMap((item) =>
-    item.count > item.limit
-      ? [
-          finding(
-            "folder_size",
-            item.folder,
-            item.pack?.name ?? "",
-            `${item.folder} holds ${files(item.count)}, over its max_files of ${String(item.limit)}; move files into subfolders, or split the pack with ts-packwerk plan; to move one, run ts-packwerk move ${item.folder}/<file> ${item.folder}/<subfolder>/<file>`,
-          ),
-        ]
-      : [],
-  )
+  folders(space).flatMap((item) => {
+    if (item.count <= item.limit) return []
+    const headroom = space.config.budgetHeadroom
+    const raised = headroom === undefined ? "" : `raise max_files to ${String(advisedLimit("max_files", item.count, headroom))}, or `
+    return [
+      finding(
+        "folder_size",
+        item.folder,
+        item.pack?.name ?? "",
+        `${item.folder} holds ${files(item.count)}, over its max_files of ${String(item.limit)}; move files into subfolders, or ${raised}split the pack with ts-packwerk plan; to move one, run ts-packwerk move ${item.folder}/<file> ${item.folder}/<subfolder>/<file>`,
+      ),
+    ]
+  })
+
+export const folderDriftFindings = (space: Sized): Finding[] => {
+  const headroom = space.config.budgetHeadroom
+  if (headroom === undefined) return []
+  return folders(space).flatMap((item) => {
+    if (!item.named || item.pack === undefined) return []
+    const budget = `max_files ${item.local}`
+    const words = driftWords(budget, item.limit, item.count, headroom)
+    if (words === undefined) return []
+    return [
+      {
+        rule: "budget_drift",
+        file: item.pack.name === "." ? manifestFile : `${item.pack.name}/${manifestFile}`,
+        line: 1,
+        column: 1,
+        fromPack: item.pack.name,
+        toPack: item.pack.name,
+        target: budget,
+        message: `${item.pack.name} ${words}`,
+      },
+    ]
+  })
+}
 
 export const folderNotes = (space: Sized): string[] =>
-  folders(space).flatMap((item) =>
-    item.named && item.count < item.limit
-      ? [`${item.folder} holds ${files(item.count)} under its max_files of ${String(item.limit)}; lower it to ${String(item.count)}`]
-      : [],
-  )
+  space.config.budgetHeadroom !== undefined
+    ? []
+    : folders(space).flatMap((item) =>
+        item.named && item.count < item.limit
+          ? [`${item.folder} holds ${files(item.count)} under its max_files of ${String(item.limit)}; lower it to ${String(item.count)}`]
+          : [],
+      )

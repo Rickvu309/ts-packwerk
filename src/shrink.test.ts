@@ -287,6 +287,25 @@ describe("shrink", () => {
     expect(read("lib/pack.yml")).toBe("public: [index.ts]\nmax_public_names: 3\n")
   })
 
+  it("lowers max_public_names to the headroom limit, which the next check accepts", async () => {
+    repo = makeRepo({
+      ...base,
+      ...lib,
+      "packwerk.yml": `${base["packwerk.yml"]}budget_headroom: 0.1\n`,
+      "lib/pack.yml": "public: [index.ts]\nmax_public_names: 20\n",
+      "lib/index.ts":
+        'export { one, two, type Shape } from "./a.ts"\nexport {\n  three,\n  four as quatre,\n} from "./b.ts"\nexport * from "./c.ts"\nexport const local = 1\n',
+      "app/read.ts": 'import { one } from "../lib/index.ts"\nexport const r = one\n',
+    })
+    const result = await run("shrink", "lib")
+    expect(result.code).toBe(0)
+    expect(result.out).toContain("max_public_names lowered from 20 to 4")
+    expect(read("lib/pack.yml")).toBe("public: [index.ts]\nmax_public_names: 4\n")
+    const checked = await run("check")
+    expect(checked.out).not.toContain("budget_drift")
+    expect(checked.out).not.toContain("door_budget")
+  })
+
   it("keeps a name the pack's own files read through its door", async () => {
     repo = makeRepo({
       ...base,

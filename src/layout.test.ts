@@ -180,6 +180,39 @@ describe("folder_size rule", () => {
     ])
   })
 
+  it("names a named folder's max_files with headroom, and following that advice passes", async () => {
+    repo = makeRepo({
+      "packwerk.yml": 'include: ["**/*.ts"]\nbudget_headroom: 0.1\n',
+      "package.json": "{}",
+      "kit/pack.yml": "max_files:\n  .: 2\n",
+      "kit/a.ts": "",
+      "kit/b.ts": "",
+    })
+    const over = await run("check")
+    expect(over.code).toBe(1)
+    expect(over.out).toContain("raise max_files to 4")
+    expect(over.out).toContain("max_files . of 2 sits at its count of 3; set it to about 4, 10% above")
+    const named = over.out.match(/raise max_files to (\d+)/)
+    repo.write("kit/pack.yml", `max_files:\n  .: ${named?.[1] ?? ""}\n`)
+    const again = await run("check")
+    expect(again.code).toBe(0)
+    expect(again.out).not.toContain("budget_drift")
+    expect(again.out).not.toContain("folder_size")
+  })
+
+  it("does not drift a single max_files number that caps every folder", async () => {
+    repo = makeRepo({
+      "packwerk.yml": 'include: ["**/*.ts"]\nbudget_headroom: 0.1\n',
+      "package.json": "{}",
+      "kit/pack.yml": "max_files: 3\n",
+      "kit/a.ts": "",
+      "kit/b.ts": "",
+    })
+    const result = await run("check")
+    expect(result.code).toBe(0)
+    expect(result.out).not.toContain("budget_drift")
+  })
+
   it("refuses a max_files that is not a whole number or a map of them", async () => {
     repo = makeRepo({ ...blocks, "packages/theme/pack.yml": "max_files:\n  src: many\n" })
     const result = await run("check")
