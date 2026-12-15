@@ -191,7 +191,7 @@ describe("folder_size rule", () => {
     const over = await run("check")
     expect(over.code).toBe(1)
     expect(over.out).toContain("raise max_files to 4")
-    expect(over.out).toContain("max_files . of 2 sits at its count of 3; set it to about 4, 10% above")
+    expect(over.out).toContain("max_files . of 2 sits below its count of 3; set it to about 4, 10% above")
     const named = over.out.match(/raise max_files to (\d+)/)
     repo.write("kit/pack.yml", `max_files:\n  .: ${named?.[1] ?? ""}\n`)
     const again = await run("check")

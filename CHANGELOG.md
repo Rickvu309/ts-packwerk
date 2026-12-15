@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- `budget_drift` says a limit below its count "sits below its count" instead of "sits at its count".
+
 ## 0.3.0
 
 - `budget_headroom` in `packwerk.yml`, a fraction such as `0.1`, makes `size_budget`, `door_budget` and `folder_size` name a limit that far above the count. `max_lines` rounds up to the next 10; the others round up to the next whole number. The number the message names passes the next check. `shrink` writes that same limit into `max_public_names`. With the setting absent, advice still names the exact count.
