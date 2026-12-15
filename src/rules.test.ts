@@ -57,6 +57,7 @@ const workspace = (packs: Pack[], references: Reference[], packageRoots = ["app"
     testExempt: [],
     homes: false,
     maxFiles: undefined,
+    budgetHeadroom: undefined,
   },
   packs,
   files: [],

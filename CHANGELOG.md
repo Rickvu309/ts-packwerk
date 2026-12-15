@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- `budget_headroom` in `packwerk.yml`, a fraction such as `0.1`, makes `size_budget`, `door_budget` and `folder_size` name a limit that far above the count. `max_lines` rounds up to the next 10; the others round up to the next whole number. The number the message names passes the next check. `shrink` writes that same limit into `max_public_names`. With the setting absent, advice still names the exact count.
+- A limit at or below its count, or more than 25% above it and more than 2 above that, fails `budget_drift` and names the limit to set. A limit below the count is described as sitting at its count. A count of zero is left alone. The rule covers `max_lines`, `max_public_names` and each named `max_files` folder. One `max_files` number that caps every folder is not drifted. With the setting on, a limit inside the band is quiet.
+
 ## 0.2.2
 
 Fixes from a move of one function and its test into another pack that already used it, and from the review of that fix. Each item changes what 0.2.1 did.

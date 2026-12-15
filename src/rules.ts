@@ -4,8 +4,9 @@ import { publicNames } from "./door.ts"
 import { homeFindings } from "./homes.ts"
 import { accessFindings } from "./access.ts"
 import { exportWalker, type Unread } from "./exports.ts"
-import { folderFindings, layoutFindings } from "./layout.ts"
+import { folderDriftFindings, folderFindings, layoutFindings } from "./layout.ts"
 import { generatedFindings } from "./generate.ts"
+import { advisedLimit, driftWords } from "./headroom.ts"
 import { budgetKeys, isTestPath, unitFolder, type Budget } from "./manifests.ts"
 import { lineCount } from "./positions.ts"
 import { parseFile } from "./parsed.ts"
@@ -35,6 +36,7 @@ export type RuleName =
   | "unit"
   | "door_budget"
   | "size_budget"
+  | "budget_drift"
   | "home"
   | "layout"
   | "folder_size"
@@ -551,11 +553,15 @@ const addedSinceBudget = (root: string, measure: Measure): string[] => {
   }
 }
 
-const overHelp = (root: string, measure: Measure): string => {
+const limitToName = (budget: Budget, count: number, headroom: number | undefined): string =>
+  String(headroom === undefined ? count : advisedLimit(budgetKeys[budget], count, headroom))
+
+const overHelp = (root: string, measure: Measure, headroom: number | undefined): string => {
+  const next = limitToName(measure.budget, measure.count, headroom)
   if (measure.budget === "maxLines")
-    return `to see what grew, run ts-packwerk health --base origin/main; if the growth is intended, raise ${budgetKeys.maxLines} to ${String(measure.count)} in ${manifestOf(measure.pack)}; otherwise ${budgetHelp.maxLines(measure.pack)}`
+    return `to see what grew, run ts-packwerk health --base origin/main; if the growth is intended, raise ${budgetKeys.maxLines} to ${next} in ${manifestOf(measure.pack)}; otherwise ${budgetHelp.maxLines(measure.pack)}`
   const added = addedSinceBudget(root, measure)
-  return `${added.length === 0 ? "" : `added since the budget was set: ${added.join(", ")}; `}make a name private (ts-packwerk door ${measure.pack} lists the ones nobody uses), or raise ${budgetKeys.maxPublicNames} to ${String(measure.count)} in ${manifestOf(measure.pack)}`
+  return `${added.length === 0 ? "" : `added since the budget was set: ${added.join(", ")}; `}make a name private (ts-packwerk door ${measure.pack} lists the ones nobody uses), or raise ${budgetKeys.maxPublicNames} to ${next} in ${manifestOf(measure.pack)}`
 }
 
 const budgetWhat: Record<Budget, string> = { maxPublicNames: "public names", maxLines: "non-test lines" }
@@ -573,7 +579,18 @@ const budgetFinding = (pack: string, budget: Budget, target: string, message: st
   message,
 })
 
-const budgetFindings = (root: string, found: readonly Measure[]): Finding[] => {
+const driftFinding = (pack: string, target: string, message: string): Finding => ({
+  rule: "budget_drift",
+  file: pack === "." ? manifestFile : `${pack}/${manifestFile}`,
+  line: 1,
+  column: 1,
+  fromPack: pack,
+  toPack: pack,
+  target,
+  message,
+})
+
+const budgetFindings = (root: string, found: readonly Measure[], headroom: number | undefined): Finding[] => {
   const over = found.flatMap((measure) =>
     measure.limit !== undefined && measure.count > measure.limit
       ? [
@@ -581,11 +598,20 @@ const budgetFindings = (root: string, found: readonly Measure[]): Finding[] => {
             measure.pack,
             measure.budget,
             budgetKeys[measure.budget],
-            `${measure.pack} has ${String(measure.count)} ${budgetWhat[measure.budget]}, over its ${budgetKeys[measure.budget]} of ${String(measure.limit)}; ${overHelp(root, measure)}`,
+            `${measure.pack} has ${String(measure.count)} ${budgetWhat[measure.budget]}, over its ${budgetKeys[measure.budget]} of ${String(measure.limit)}; ${overHelp(root, measure, headroom)}`,
           ),
         ]
       : [],
   )
+  const drift =
+    headroom === undefined
+      ? []
+      : found.flatMap((measure) => {
+          if (measure.limit === undefined) return []
+          const key = budgetKeys[measure.budget]
+          const words = driftWords(key, measure.limit, measure.count, headroom)
+          return words === undefined ? [] : [driftFinding(measure.pack, key, `${measure.pack} ${words}`)]
+        })
   const unread = found.flatMap((measure) =>
     measure.unread.map((item) =>
       budgetFinding(
@@ -596,17 +622,19 @@ const budgetFindings = (root: string, found: readonly Measure[]): Finding[] => {
       ),
     ),
   )
-  return [...over, ...unread].sort(order)
+  return [...over, ...drift, ...unread].sort(order)
 }
 
-export const budgetNotes = (found: readonly Measure[]): string[] =>
-  found.flatMap((measure) =>
-    measure.limit !== undefined && measure.count < measure.limit
-      ? [
-          `${measure.pack} has ${String(measure.count)} ${budgetWhat[measure.budget]} under its ${budgetKeys[measure.budget]} of ${String(measure.limit)}; lower it to ${String(measure.count)}`,
-        ]
-      : [],
-  )
+export const budgetNotes = (found: readonly Measure[], headroom: number | undefined): string[] =>
+  headroom !== undefined
+    ? []
+    : found.flatMap((measure) =>
+        measure.limit !== undefined && measure.count < measure.limit
+          ? [
+              `${measure.pack} has ${String(measure.count)} ${budgetWhat[measure.budget]} under its ${budgetKeys[measure.budget]} of ${String(measure.limit)}; lower it to ${String(measure.count)}`,
+            ]
+          : [],
+      )
 
 const order = (left: Finding, right: Finding): number =>
   left.file.localeCompare(right.file) ||
@@ -627,7 +655,8 @@ export const findings = (workspace: Workspace, measured: readonly Measure[] = me
     ...homeFindings(workspace),
     ...layoutFindings(workspace),
     ...folderFindings(workspace),
+    ...folderDriftFindings(workspace),
     ...generatedFindings(workspace),
     ...accessFindings(workspace),
-    ...budgetFindings(workspace.root, measured),
+    ...budgetFindings(workspace.root, measured, workspace.config.budgetHeadroom),
   ].sort(order)

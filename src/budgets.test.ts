@@ -298,6 +298,103 @@ describe("budgets only shrink", () => {
   })
 })
 
+describe("budget headroom", () => {
+  const headroom = (fraction = "0.1") => {
+    repo.write("packwerk.yml", `${app["packwerk.yml"]}budget_headroom: ${fraction}\n`)
+  }
+
+  const follow = async (pattern: RegExp) => {
+    const over = await run("check")
+    const named = over.out.match(pattern)
+    expect(named?.[1]).toEqual(expect.any(String))
+    const file = "apps/web/src/kit/pack.yml"
+    const text = readFileSync(path.join(repo.root, file), "utf8")
+    repo.write(file, text.replace(/max_(?:lines|public_names): \d+/, (found) => found.replace(/\d+/, named?.[1] ?? "")))
+    const again = await run("check")
+    expect(again.code).toBe(0)
+    expect(again.out).not.toContain("budget_drift")
+    expect(again.out).not.toContain("size_budget")
+    expect(again.out).not.toContain("door_budget")
+  }
+
+  it("names a max_lines limit with headroom, and following that advice passes the next check", async () => {
+    kitWith("max_lines: 4\n")
+    headroom()
+    const over = await run("check")
+    expect(over.code).toBe(1)
+    expect(over.out).toContain("raise max_lines to 10")
+    expect(over.out).not.toContain("raise max_lines to 5")
+    expect(over.out).toContain("sits at its count")
+    expect(over.out).toContain("set it to about 10, 10% above")
+    const raise = over.out.match(/raise max_lines to (\d+)/)
+    const drift = over.out.match(/set it to about (\d+)/)
+    expect(raise?.[1]).toBe(drift?.[1])
+    await follow(/raise max_lines to (\d+)/)
+  })
+
+  it("names a max_public_names limit with headroom, and following that advice passes the next check", async () => {
+    kitWith("max_public_names: 1\n")
+    headroom()
+    const over = await run("check")
+    expect(over.out).toContain("raise max_public_names to 3")
+    expect(over.out).not.toContain("raise max_public_names to 2")
+    await follow(/raise max_public_names to (\d+)/)
+  })
+
+  it("fails a limit at its count and one far above it, and passes one inside the band", async () => {
+    kitWith("max_lines: 5\n")
+    headroom()
+    const exact = await run("check")
+    expect(exact.code).toBe(1)
+    expect(exact.out).toContain("max_lines of 5 sits at its count of 5; set it to about 10, 10% above")
+    expect(exact.out).not.toContain("size_budget")
+    repo.write("apps/web/src/kit/pack.yml", "layer: platform\npublic: [index.ts, theme.ts]\nmax_lines: 100\n")
+    const loose = await run("check")
+    expect(loose.out).toContain("sits far above its count")
+    expect(loose.out).not.toContain("lower it to")
+    repo.write("apps/web/src/kit/pack.yml", "layer: platform\npublic: [index.ts, theme.ts]\nmax_lines: 10\n")
+    const fitted = await run("check")
+    expect(fitted.code).toBe(0)
+    expect(fitted.out).not.toContain("budget_drift")
+    expect(fitted.out).not.toContain("note")
+  })
+
+  it("says a limit below the count sits at its count", async () => {
+    kitWith("max_lines: 4\n")
+    headroom()
+    expect((await run("check")).out).toContain("sits at its count")
+    expect((await run("check")).out).not.toContain("below")
+  })
+
+  it("leaves a budget with nothing counted alone", async () => {
+    repo = makeRepo({
+      "packwerk.yml": 'include: ["**/*.ts"]\nbudget_headroom: 0.1\n',
+      "package.json": "{}",
+      "empty/pack.yml": "max_lines: 0\nmax_public_names: 0\n",
+    })
+    const result = await run("check")
+    expect(result.code).toBe(0)
+    expect(result.out).not.toContain("budget_drift")
+  })
+
+  it("refuses a budget_headroom that is not a fraction above 0 and at most 1", async () => {
+    kitWith("max_lines: 5\n")
+    headroom("10")
+    const result = await run("check")
+    expect(result.code).toBe(2)
+    expect(result.out).toContain("budget_headroom must be a fraction above 0 and at most 1, such as 0.1 for 10%")
+  })
+
+  it("keeps today's advice when the setting is absent", async () => {
+    kitWith("max_lines: 4\n")
+    const over = await run("check")
+    expect(over.out).toContain("raise max_lines to 5")
+    expect(over.out).not.toContain("budget_drift")
+    repo.write("apps/web/src/kit/pack.yml", "layer: platform\npublic: [index.ts, theme.ts]\nmax_lines: 5\n")
+    expect((await run("check")).code).toBe(0)
+  })
+})
+
 const blocks = {
   "apps/web/src/blocks/pack.yml": 'layer: feature\nunits: ["charts/*"]\n',
   "apps/web/src/blocks/shared.ts": "export const ink = 1\n",

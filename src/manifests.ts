@@ -16,6 +16,7 @@ export type Config = {
   readonly testExempt: readonly string[]
   readonly homes: boolean
   readonly maxFiles: number | undefined
+  readonly budgetHeadroom: number | undefined
   readonly importExtension: ImportExtension
   readonly testFiles: readonly string[]
   readonly testInputs: readonly TestInput[]
@@ -60,6 +61,13 @@ export const budgetOf = (value: unknown, where: string, problems: string[]): num
   return undefined
 }
 
+const headroomOf = (value: unknown, problems: string[]): number | undefined => {
+  if (value === undefined) return undefined
+  if (typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 1) return value
+  problems.push(`${configFile} budget_headroom must be a fraction above 0 and at most 1, such as 0.1 for 10%; then run ts-packwerk check`)
+  return undefined
+}
+
 const defaultConfig: Config = {
   include: ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
   exclude: ["**/node_modules/**", "**/dist/**"],
@@ -69,6 +77,7 @@ const defaultConfig: Config = {
   testExempt: [],
   homes: false,
   maxFiles: undefined,
+  budgetHeadroom: undefined,
   importExtension: "js",
   testFiles: ["**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
   testInputs: [],
@@ -121,6 +130,7 @@ const configKeys = [
   "cited",
   "homes",
   "max_files",
+  "budget_headroom",
   "import_extension",
   "test_files",
   "test_inputs",
@@ -226,6 +236,7 @@ export const readConfig =(root: string, problems: string[]): Config => {
     testExempt: strings(raw.test_exempt, `${configFile} test_exempt`, problems) ?? defaultConfig.testExempt,
     homes: flag(raw.homes, `${configFile} homes`, problems, false),
     maxFiles: budgetOf(raw.max_files, `${configFile} max_files`, problems),
+    budgetHeadroom: headroomOf(raw.budget_headroom, problems),
     importExtension: importExtensionOf(raw.import_extension, problems),
     testFiles: testFilesOf(raw.test_files, problems),
     testInputs: testInputsOf(raw.test_inputs, problems),
