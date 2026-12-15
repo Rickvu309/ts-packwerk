@@ -324,7 +324,7 @@ describe("budget headroom", () => {
     expect(over.code).toBe(1)
     expect(over.out).toContain("raise max_lines to 10")
     expect(over.out).not.toContain("raise max_lines to 5")
-    expect(over.out).toContain("sits at its count")
+    expect(over.out).toContain("sits below its count")
     expect(over.out).toContain("set it to about 10, 10% above")
     const raise = over.out.match(/raise max_lines to (\d+)/)
     const drift = over.out.match(/set it to about (\d+)/)
@@ -359,11 +359,12 @@ describe("budget headroom", () => {
     expect(fitted.out).not.toContain("note")
   })
 
-  it("says a limit below the count sits at its count", async () => {
+  it("says a limit below the count sits below it", async () => {
     kitWith("max_lines: 4\n")
     headroom()
-    expect((await run("check")).out).toContain("sits at its count")
-    expect((await run("check")).out).not.toContain("below")
+    const { out } = await run("check")
+    expect(out).toContain("max_lines of 4 sits below its count")
+    expect(out).not.toContain("sits at its count")
   })
 
   it("leaves a budget with nothing counted alone", async () => {

@@ -15,15 +15,15 @@ export const percentText = (headroom: number): string => {
   return `${Number.isInteger(tenths) ? String(tenths) : tenths.toFixed(1)}%`
 }
 
-export const driftHow = (budget: string, limit: number, count: number, headroom: number): "at" | "above" | undefined => {
+export const driftHow = (budget: string, limit: number, count: number, headroom: number): "below" | "at" | "above" | undefined => {
   if (count === 0) return undefined
   if (limit > count && limit <= band(budget, count, headroom)) return undefined
-  return limit <= count ? "at" : "above"
+  return limit < count ? "below" : limit === count ? "at" : "above"
 }
 
 export const driftWords = (budget: string, limit: number, count: number, headroom: number): string | undefined => {
   const how = driftHow(budget, limit, count, headroom)
   if (how === undefined) return undefined
-  const sits = how === "at" ? "sits at its count" : "sits far above its count"
+  const sits = { below: "sits below its count", at: "sits at its count", above: "sits far above its count" }[how]
   return `${budget} of ${String(limit)} ${sits} of ${String(count)}; set it to about ${String(advisedLimit(budget, count, headroom))}, ${percentText(headroom)} above`
 }

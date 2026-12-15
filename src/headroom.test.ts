@@ -14,7 +14,7 @@ describe("budget headroom", () => {
     expect(driftWords("max_lines", 6364, 6364, 0.1)).toBe(
       "max_lines of 6364 sits at its count of 6364; set it to about 7010, 10% above",
     )
-    expect(driftWords("max_lines", 100, 6364, 0.1)).toContain("sits at its count")
+    expect(driftWords("max_lines", 100, 6364, 0.1)).toContain("sits below its count of 6364")
     expect(driftWords("max_public_names", 40, 20, 0.1)).toBe(
       "max_public_names of 40 sits far above its count of 20; set it to about 22, 10% above",
     )
